@@ -11,6 +11,7 @@
 | Run | Date | Ideas Added | Idea Selected |
 |-----|------|-------------|---------------|
 | 1 | 2026-06-07 | MA-001, MA-002, MA-003, OR-001, OR-002, OR-003, RT-001, SC-001, SC-002, SC-003, ME-001, ME-002, DF-001 | MA-002 |
+| 2 | 2026-06-15 | OR-004, MC-001, MC-002, LA-001 | OR-004 |
 
 ---
 
@@ -421,3 +422,292 @@ Pass `system` to `messages.create()`. The Anthropic SDK accepts `TextBlockParam[
 ---
 
 *End of Run 1 — 2026-06-07*
+
+---
+
+## Run 2 Additions — 2026-06-15
+
+### Product Comprehension Update
+
+No structural changes to the product vision from Run 1. MA-002 (Prompt Caching) is confirmed Done: `mangler.ts` now passes `system` as a `[{ type: "text", text: ..., cache_control: { type: "ephemeral" } }]` content-block array on the Anthropic path. All other Run 1 ideas remain Proposed.
+
+**New gaps identified this run:**
+- `loadMcpToolset()` injects ALL tool schemas from ALL enabled MCP servers into every Mangler turn unconditionally — no semantic filtering. As users add servers, this grows unbounded.
+- `runLocalAgentTurn()` broadcasts only text deltas (`agent.delta`). Tool calls made during a local-agent chat turn are invisible to the client, unlike Mangler which broadcasts `mangler.tool` start/done events.
+- No post-run verification of whether agent output actually met the delegated goal. The `summary` field is set from the SDK `result` message (agent's own self-report), which is not an independent quality check.
+- No in-UI signal when an MCP server fails to connect. `loadMcpToolset()` silently skips failing servers with a `console.error`, leaving users to diagnose from server logs.
+
+---
+
+### 2.7 Agentic Evaluation and Self-Grading (Run 2 Research)
+
+**Key advances (2025–2026):**
+
+- **Anthropic "Outcomes"** (shipped Code with Claude, May 2026): a Managed Agents feature that runs a separate evaluator agent post-session to grade whether a rubric-defined goal was achieved. Anthropic reports Harvey (law-tech firm) achieved a 6× jump in task completion rates after enabling Outcomes on their coding workflows.
+  - Sources: [MindStudio — Code with Claude 2026 new features](https://www.mindstudio.ai/blog/code-with-claude-2026-new-agent-features); [TheNewStack — Dreaming and Outcomes](https://thenewstack.io/anthropic-managed-agents-dreaming-outcomes/); [DeveloperDigest — Outcomes explained](https://www.developersdigest.tech/blog/claude-managed-agents-dreaming-outcomes-multi-agent)
+
+- **Evaluator-Optimizer Pattern**: a secondary LLM judges the primary agent's output against the original goal; early adopters call goal-directed evaluation loops "the most underrated AI feature of 2026." The evaluator checks whether the goal condition is met at the end of each turn and only stops the loop when it passes.
+  - Sources: [BeamAI — 9 best agentic workflow patterns 2026](https://beam.ai/agentic-insights/the-9-best-agentic-workflow-patterns-to-scale-ai-agents-in-2026); [DataScienceDojo — Agentic loops 2026](https://datasciencedojo.com/blog/agentic-loops-explained-from-react-to-loop-engineering-2026-guide/)
+
+- **Reflection Pattern**: agent switches into self-critique mode before finalizing — generates an initial answer, then critiques it for gaps or inconsistencies, and iterates. Wrapping a less powerful model in the right loop can outperform a more powerful model used zero-shot.
+  - Source: [Medium — Agentic workflow patterns 2026](https://medium.com/@sathishkraju/the-ai-agentic-workflow-patterns-that-actually-matter-in-2026-08955ac6f398)
+
+- **"Dreaming"** (Anthropic Managed Agents, May 2026): a scheduled process reads existing memory alongside past session transcripts, then produces a reorganized memory store. Agents improve between sessions without user intervention. Currently requires the Managed Agents hosted runtime (not the Agent SDK alone).
+  - Sources: [TheNewStack — Anthropic will let its managed agents dream](https://thenewstack.io/anthropic-managed-agents-dreaming-outcomes/); [DeveloperDigest](https://www.developersdigest.tech/blog/claude-managed-agents-dreaming-outcomes-multi-agent)
+
+**Conflicts / caveats:** Outcomes and Dreaming are built into the Anthropic Managed Agents hosted runtime, not the open-source Agent SDK `query()` API used by this codebase. However, the evaluator-optimizer pattern can be implemented directly with a standard `messages.create()` call — this is the approach the implementation plan below adopts.
+
+---
+
+### 2.8 MCP Toolset Scaling and Observability (Run 2 Research)
+
+**Key advances (2025–2026):**
+
+- **Dynamic Tool Injection / Lazy Schema Loading**: research demonstrates that injecting all tool schemas into the system prompt wastes tokens and dilutes model attention. Semantic search retrieves only 2–3 highly relevant tool schemas per prompt. Quantified: 4,750% growth in MCP monthly downloads (2M → 97M from Nov 2024 to Mar 2026) makes this scaling problem urgent.
+  - Sources: [arxiv 2604.21816 — Tool Attention Is All You Need](https://arxiv.org/html/2604.21816); [arxiv 2603.20313 — Semantic Tool Discovery](https://arxiv.org/pdf/2603.20313); [Medium — 6 Critical Challenges Facing MCP 2026](https://medium.com/@MattLeads/6-critical-challenges-facing-the-mcp-in-2026-06258e914402)
+
+- **MCP Server Health Gateways**: production deployments add rate-limiting per tool invocation and surface per-server connection health. Silent failure to connect (the current behavior) is a documented production pain point.
+  - Sources: [MCP 2026 Roadmap](https://blog.modelcontextprotocol.io/posts/2026-mcp-roadmap/); [TheNewStack — MCP roadmap 2026](https://thenewstack.io/model-context-protocol-roadmap-2026/)
+
+- **Stateless HTTP transport RC**: the 2026-07-28 MCP specification release candidate delivers a stateless core that scales on ordinary HTTP infrastructure. Not yet relevant to the codebase's stdio/SSE transports but worth tracking.
+  - Source: [MCP 2026-07-28 Release Candidate](https://blog.modelcontextprotocol.io/posts/2026-07-28-release-candidate/)
+
+**Conflicts / caveats:** Semantic embedding for tool routing adds latency and cost per turn. For small MCP deployments (1–3 servers, <15 tools total), the overhead of embedding + cosine ranking may exceed the benefit. The implementation plan for MC-001 therefore gates on a configurable threshold.
+
+---
+
+### 2.9 Token Budget Enforcement (Run 2 Research)
+
+**Key advances (2025–2026):**
+
+- **Runaway cost risk is real**: a documented 4-agent LangChain loop ran for 11 days and burned $47,000 without a token budget. "An agent token budget calculator is the operational backbone of any SaaS shipping agentic features at scale."
+  - Sources: [Waxell.ai — Agent Token Budget Enforcement](https://waxell.ai/blog/ai-agent-token-budget-enforcement); [DigitalApplied — Agent Token Budget Calculator](https://www.digitalapplied.com/blog/agent-token-budget-calculator-cost-control-framework-2026)
+
+- **Current pricing (June 2026)**: Claude Sonnet 4.6 is $3 input / $15 output per million tokens. Complex coding tasks on reasoning models cost $5–8 per run. Enterprise usage reached ~$2,000/engineer/month at Microsoft Experiences + Devices.
+  - Source: [MorphLLM — AI Coding Costs 2026](https://www.morphllm.com/ai-coding-costs)
+
+---
+
+### 3. New Ideas (Run 2)
+
+#### Component: Orchestrated Agent Runs
+
+---
+
+#### [OR-004] Agent Run Outcome Grading
+- **Date:** 2026-06-15
+- **Status:** Planned
+- **Enabling advancement:** Anthropic "Outcomes" (post-session evaluator agent, Code with Claude May 2026); evaluator-optimizer pattern; reflection-based self-grading
+- **Gap addressed:** When an orchestrated or agent run finishes with status `done`, the `summary` field is populated by the agent's own self-reported result message — not an independent quality check. Users must read the full diff or run log to verify the task was actually accomplished. This undermines trust in delegated coding.
+- **User benefit:** A green/yellow/red grade badge in the run list and run detail view gives instant confidence in whether the agent succeeded, partially delivered, or failed to meet the goal — without opening the diff.
+- **Approach:** After `startOrchestratedRun` / `startAgentRun` completes with status `done`, fire a single `messages.create()` call with a brief evaluator system prompt: given the original prompt and the run summary, return `SUCCESS`, `PARTIAL`, or `FAILED` plus a one-sentence reason. Store both in new `grade TEXT` and `grade_reason TEXT` columns on `agent_runs`. Broadcast `run.updated` after grading completes. Grade is null for PTY runs (no structured summary to evaluate).
+- **Affected files:** `src/server/db/schema.ts`, `src/server/db/index.ts`, `src/server/db/runs.ts`, `src/shared/types.ts`, `src/server/agents/runEngine.ts` (or `orchestrator.ts`/`agentRun.ts`), new `src/server/agents/gradeRun.ts`, client run-list and run-detail components
+- **Complexity:** Low-Medium (one extra LLM call post-run as a fire-and-forget; schema migration follows established pattern in `initDb()`)
+- **Risk:** LLM grade is subjective — needs a tight rubric in the evaluator system prompt. Grading call failure must be silent (no change to the run's status). Adds ~1–3 s latency post-run (fire-and-forget mitigates UX impact).
+
+---
+
+#### Component: MCP Toolset
+
+---
+
+#### [MC-001] MCP Dynamic Tool Routing via Semantic Filtering
+- **Date:** 2026-06-15
+- **Status:** Proposed
+- **Enabling advancement:** "Tool Attention Is All You Need" (arxiv 2604.21816, 2026); Semantic Tool Discovery for LLMs (arxiv 2603.20313, 2026); MCP gateway semantic routing pattern
+- **Gap addressed:** `loadMcpToolset()` concatenates all tool schemas from all enabled MCP servers into every Mangler turn unconditionally. As users add MCP servers (each exposing 10–50 tools), the tool array grows into the hundreds, bloating the prompt and diluting model attention. Research quantifies attention degradation from large tool lists.
+- **User benefit:** Mangler's tool selection accuracy improves as the MCP ecosystem grows; prompt token usage stays bounded regardless of how many MCP servers are enabled.
+- **Approach:** Maintain a process-level tool-description embedding cache. On each turn, embed the user's message text (using a small local model via `@xenova/transformers` to avoid latency, or the Anthropic `embeddings` endpoint). For each cached tool description, compute cosine similarity; inject only tools above a configurable relevance threshold (default top-10 per server, or all tools if fewer than a configurable minimum total). Always include Mangler's built-in tools. Gate semantic filtering on a settings flag: off by default until embeddings are available.
+- **Affected files:** `src/server/agents/mcp.ts`, `src/server/agents/mangler.ts`, possibly `src/server/db/config.ts` (settings)
+- **Complexity:** High (requires embedding infrastructure; adds per-turn latency from embeddings; cache invalidation when tool lists change)
+- **Risk:** Small MCP deployments (<20 tools) see no benefit and pay embedding overhead. Embedding model adds a new npm dependency. Threshold tuning is empirical.
+
+---
+
+#### [MC-002] MCP Server Health Dashboard
+- **Date:** 2026-06-15
+- **Status:** Proposed
+- **Enabling advancement:** MCP production observability patterns (MCP 2026 Roadmap; Medium 2026); MCP gateway health monitoring
+- **Gap addressed:** `loadMcpToolset()` silently skips failing servers with a `console.error`. Users editing the MCP server list have no UI visibility into which servers are connected, which are failing, or how many tools each server is exposing. Debugging requires inspecting server logs.
+- **User benefit:** The MCP server list shows a per-server status badge: `connected (12 tools)`, `connecting…`, or `error: <reason>`. Users know immediately when a server is broken without leaving the UI.
+- **Approach:** In `loadMcpToolset()`, after each server connection attempt, write to a process-level `Map<serverId, { status: "ok" | "error"; toolCount?: number; error?: string; checkedAt: number }>`. Expose a new `GET /api/mcp-servers/:id/status` endpoint that reads from this map. The MCP server list component polls this on mount and after any mutation. No DB persistence needed — in-memory is sufficient (status refreshes on next Mangler turn).
+- **Affected files:** `src/server/agents/mcp.ts`, `src/server/api/mcpServers.ts`, client MCP server list component
+- **Complexity:** Low (additive; no schema changes; in-memory map is trivial)
+- **Risk:** Status map is stale between Mangler turns if no Mangler conversation is active. A background health-check poll (every 60 s) could keep it fresh but adds complexity — treat as a follow-on.
+
+---
+
+#### Component: Local Agent Chat
+
+---
+
+#### [LA-001] Local Agent Chat Tool-Call Transparency
+- **Date:** 2026-06-15
+- **Status:** Proposed
+- **Enabling advancement:** Established streaming UX pattern already implemented for Mangler (`mangler.tool` start/done events); evaluator-optimizer pattern creating demand for visible tool-call chains
+- **Gap addressed:** `runLocalAgentTurn()` only broadcasts `agent.delta` (text) to clients. Tool calls made by the local agent during a chat turn are invisible to the user — the UI shows a blank streaming region while the agent queries MCP servers or edits files. Mangler already broadcasts `mangler.tool` events with start/done phases; local agent chat has no equivalent.
+- **User benefit:** Local agent chat conversations show tool-call activity the same way Mangler does: a subtle inline indicator `↳ mcp__github__list_issues…` appears during the call, then resolves to a summary. Users understand what the agent is doing during silences.
+- **Approach:** In `runLocalAgentTurn()`, handle `msg.type === "assistant"` to detect `tool_use` content blocks. For each tool_use block, broadcast `{ type: "agent.tool", conversationId, tool: block.name, phase: "start" }` before the SDK resolves the call. Add a `"done"` phase broadcast when the next `user` message (tool_result) arrives. Requires adding `agent.tool` to the `ServerMsg` discriminated union in `src/shared/ws.ts`.
+- **Affected files:** `src/server/agents/agentRun.ts`, `src/shared/ws.ts`, client local-agent chat component
+- **Complexity:** Low (mirrors existing Mangler pattern; ~30 lines of new code across 2 server files + client render)
+- **Risk:** The SDK's async iterator yields `assistant` and `user` messages sequentially, so start/done correlation is straightforward. Main risk is misidentifying which tool_result corresponds to which tool_use if the model calls multiple tools in one turn — use tool_use_id for correlation.
+
+---
+
+## 6. Run 2 Improvement Selection
+
+### Selected: [OR-004] — Agent Run Outcome Grading
+
+**Justification against product objective:**
+
+The product's core value proposition is that the user delegates coding tasks and trusts the agents to complete them. Today, "trust" is entirely manual: the user must open the run detail, read the summary (written by the agent itself), and inspect the diff. There is no independent signal that the goal was met.
+
+OR-004 closes this loop with a single post-run LLM call — an independent evaluator that reads the original prompt and the agent's own summary, then issues a three-way grade (SUCCESS / PARTIAL / FAILED) with a one-sentence reason. This maps exactly to Anthropic's own "Outcomes" feature (shipped May 2026) and the evaluator-optimizer pattern that practitioners are calling "the most underrated AI feature of 2026."
+
+**Why OR-004 over the other new candidates:**
+- **MC-001** (Semantic Tool Routing): High complexity, empirically-tuned threshold, new npm dependency. Warranted when users have 5+ MCP servers; premature now.
+- **MC-002** (Health Dashboard): Low complexity and good UX, but purely quality-of-life for MCP power users. Lower strategic value than trust in run outcomes.
+- **LA-001** (Tool Transparency in Local Agent Chat): Low complexity and high polish, but the primary run UX (orchestrated runs, agent runs) already shows tool calls via `run.event`. LA-001 is a parity fix for the secondary chat surface.
+
+**Why OR-004 over existing Proposed ideas:**
+- **OR-001** (Token Tracking): Valuable, but cost visibility is a secondary concern vs. quality verification. Also requires schema migration — so does OR-004, but OR-004 is more visible to the user.
+- **RT-001** (Event Replay): High value for long runs, but addresses a reliability edge case (network disconnect). OR-004 addresses every completed run.
+- **SC-001** (Schedule Failure Tracking): High value for scheduled users; narrow audience vs. OR-004 which benefits all run types.
+
+---
+
+## 7. Implementation Plan: [OR-004] Agent Run Outcome Grading
+
+**Objective:** After each completed orchestrated or agent run, fire an independent LLM evaluator that grades whether the original goal was met, stores the grade (`SUCCESS` | `PARTIAL` | `FAILED`) and a one-sentence reason in the database, and surfaces them as a badge in the run list and run detail UI.
+
+### 7.1 How the Evaluator Works
+
+This is a standard Anthropic `messages.create()` call — not an Agent SDK `query()`. The evaluator receives:
+1. The original user prompt (already stored in the run `title` field; for runs originating from Mangler delegation, the full prompt is in the run's first `agent_events` `system` payload).
+2. The run `summary` (set by `runsRepo.setSummary()` from the SDK `result` message).
+3. A strict system prompt requesting exactly `SUCCESS`, `PARTIAL`, or `FAILED` followed by a reason.
+
+The call is fire-and-forget: it runs after `broadcast({ type: "run.updated" })` in the finally block, does not block the run, and silently no-ops on failure. Grade is null for PTY runs (no structured summary).
+
+### 7.2 Affected Files
+
+| File | Change |
+|------|--------|
+| `src/server/db/schema.ts` | Add `grade TEXT, grade_reason TEXT` to `agent_runs` table |
+| `src/server/db/index.ts` | Add idempotent `ALTER TABLE agent_runs ADD COLUMN` migration for both new columns |
+| `src/server/db/runs.ts` | Add `grade`/`gradeReason` to `RunRow`, `toRun()`, and new `setGrade(id, grade, reason)` method |
+| `src/shared/types.ts` | Add `grade: z.string().nullable()` and `gradeReason: z.string().nullable()` to `AgentRun` Zod schema |
+| New `src/server/agents/gradeRun.ts` | Single exported function `gradeRun(runId, prompt, summary)` — calls Anthropic, calls `runsRepo.setGrade()`, broadcasts `run.updated` |
+| `src/server/agents/orchestrator.ts` | After the for-await loop and `broadcast({ type: "run.updated" })`, call `void gradeRun(...)` |
+| `src/server/agents/agentRun.ts` | Same — after the for-await loop and final `broadcast({ type: "run.updated" })`, call `void gradeRun(...)` |
+| Client run-list component | Render `grade` badge: `✓ SUCCESS` (green) / `⚠ PARTIAL` (amber) / `✗ FAILED` (red) beside the run title |
+| Client run-detail component | Show `grade` badge + `gradeReason` tooltip / subtitle in the run header |
+
+### 7.3 Implementation Approach
+
+**`gradeRun.ts` (new file):**
+```typescript
+import { runsRepo } from "../db/runs";
+import { getAnthropic } from "./anthropic";
+import { broadcast } from "../realtime/hub";
+
+const GRADE_SYSTEM = `You are an independent evaluator. Given a task prompt and the agent's reported result, decide whether the agent achieved the goal.
+Reply with EXACTLY one of:
+SUCCESS: <one sentence — goal fully achieved>
+PARTIAL: <one sentence — goal partially achieved or unclear>
+FAILED: <one sentence — goal not achieved>
+No other text.`;
+
+export async function gradeRun(runId: string, prompt: string, summary: string): Promise<void> {
+  try {
+    const res = await getAnthropic().messages.create({
+      model: "claude-haiku-4-5-20251001",  // cheapest capable model; grade needs no reasoning depth
+      max_tokens: 150,
+      system: GRADE_SYSTEM,
+      messages: [{ role: "user", content: `Task:\n${prompt}\n\nAgent result:\n${summary}` }],
+    });
+    const text = res.content.find((b) => b.type === "text");
+    const reply = (text && "text" in text ? text.text : "").trim();
+    const match = reply.match(/^(SUCCESS|PARTIAL|FAILED):\s*(.+)/i);
+    if (!match) return;
+    runsRepo.setGrade(runId, match[1].toUpperCase(), match[2].trim());
+    broadcast({ type: "run.updated", runId });
+  } catch {
+    // Grade failure is never surfaced to the user — the run already completed successfully.
+  }
+}
+```
+
+**`runs.ts` additions:**
+```typescript
+setGrade(id: string, grade: string, gradeReason: string): void {
+  db().prepare("UPDATE agent_runs SET grade = ?, grade_reason = ? WHERE id = ?").run(grade, gradeReason, id);
+},
+```
+
+**`orchestrator.ts` call site (after existing `broadcast`):**
+```typescript
+// Fire-and-forget: grade the run only when it completed successfully with a usable summary.
+const done = runsRepo.get(run.id);
+if (done?.status === "done" && done.summary) void gradeRun(run.id, prompt, done.summary);
+```
+
+### 7.4 Model Choice
+
+Use `claude-haiku-4-5-20251001` (Haiku 4.5) for grading. Rationale:
+- Grade is a classification task requiring no extended reasoning.
+- Haiku is ~10× cheaper than Sonnet ($0.80 / $4 per million tokens vs. $3 / $15).
+- At ~200 input tokens (task + summary) + 150 output tokens, each grade call costs under $0.001.
+- Use `getAnthropic()` — already injected through the existing singleton, no new client needed.
+
+### 7.5 Schema Migration
+
+Following the established `initDb()` pattern:
+```typescript
+const runCols = database.prepare("PRAGMA table_info(agent_runs)").all() as { name: string }[];
+if (!runCols.some((c) => c.name === "grade")) {
+  database.exec("ALTER TABLE agent_runs ADD COLUMN grade TEXT");
+}
+if (!runCols.some((c) => c.name === "grade_reason")) {
+  database.exec("ALTER TABLE agent_runs ADD COLUMN grade_reason TEXT");
+}
+```
+This is idempotent and safe on existing databases. Existing runs get `grade = NULL` (displayed as "ungraded").
+
+### 7.6 Dependencies
+
+- No new npm packages.
+- No new environment variables.
+- No changes to the WebSocket message schema (`run.updated` is already defined and sufficient).
+- `getAnthropic()` — already used in `orchestrator.ts` and `agentRun.ts`.
+
+### 7.7 Risks and Mitigations
+
+| Risk | Likelihood | Mitigation |
+|------|-----------|------------|
+| Haiku hallucinates a grade not matching the rubric | Low | `match` regex requires `SUCCESS|PARTIAL|FAILED` prefix; non-matching responses are silently dropped (grade stays null) |
+| Grade call fails (network, API error) | Low | Entire `gradeRun` is wrapped in try/catch; run's own status is already committed before this call |
+| `prompt` not available in `orchestrator.ts` at grade-call time | None | `prompt` is a parameter of `startOrchestratedRun` — already in scope |
+| Grade badge misleads users into not checking the diff | Low | Reason sentence is always shown alongside the badge; badge is clearly labeled "agent-graded" |
+| PTY runs have no summary to grade | None | Guard on `summary != null`; skip for PTY runs (handled by `done?.status === "done" && done.summary`) |
+
+### 7.8 Validation Strategy
+
+1. **Unit test** (`src/server/agents/gradeRun.test.ts`): mock `getAnthropic().messages.create()` returning each of the three grades; assert `runsRepo.setGrade()` is called with the right parsed values; assert non-matching reply leaves grade null.
+2. **Unit test** (schema migration): assert that adding the two `ALTER TABLE` guards to `initDb()` is idempotent — can be applied twice without error.
+3. **Integration test (manual)**: delegate a simple task ("add a comment to the README"); confirm the run completes, then check `grade` and `grade_reason` appear in the run-detail view within ~2 s.
+4. **Regression**: run `npm test` to confirm no existing tests break. Run `npm run typecheck` and `npm run lint`.
+5. **Negative test**: confirm a failed run (e.g., run with a bad prompt that makes the agent report failure) grades as `FAILED`.
+
+### 7.9 Success Criteria
+
+- Grade badge (SUCCESS / PARTIAL / FAILED) visible in the run list within 2–3 s of a run completing.
+- `gradeReason` visible in the run detail view as a subtitle or tooltip.
+- Grade is `null` (no badge) for PTY runs and for runs that completed before this feature was deployed.
+- All existing tests pass.
+- `npm run typecheck` and `npm run lint` pass with zero errors.
+- Grade call failure (e.g., API timeout) does not affect the run's own status or the user-facing run view.
+
+---
+
+*End of Run 2 — 2026-06-15*
