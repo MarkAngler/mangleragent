@@ -11,6 +11,7 @@
 | Run | Date | Ideas Added | Idea Selected |
 |-----|------|-------------|---------------|
 | 1 | 2026-06-07 | MA-001, MA-002, MA-003, OR-001, OR-002, OR-003, RT-001, SC-001, SC-002, SC-003, ME-001, ME-002, DF-001 | MA-002 |
+| 2 | 2026-06-16 | PT-001, GS-001, OT-001, MC-001, AB-001 | PT-001 |
 
 ---
 
@@ -421,3 +422,273 @@ Pass `system` to `messages.create()`. The Anthropic SDK accepts `TextBlockParam[
 ---
 
 *End of Run 1 — 2026-06-07*
+
+---
+
+## Run 2 — 2026-06-16
+
+---
+
+### 1.2 Component Inventory Updates (Run 2)
+
+Three components present in the codebase were omitted from the Run 1 inventory. Added below.
+
+| # | Component | Primary Files | Maturity | Key Gaps |
+|---|-----------|--------------|----------|----------|
+| 10 | **GitHub Sync** | `src/server/github/sync.ts`, `client.ts`, `src/server/db/githubSources.ts` | Medium | Sync fires on server start only; no webhook trigger; no in-session user notification when definitions change mid-conversation |
+| 11 | **Agent Builder** | `src/client/pages/AgentBuilderPage.tsx`, `src/server/api/agents.ts`, `src/server/db/agents.ts` | Medium | System prompt is free-form text; no link to the global Definitions library; user must manually replicate rules |
+| 12 | **MCP Servers** | `src/server/agents/mcp.ts`, `src/server/api/mcpServers.ts`, `src/server/db/mcpServers.ts` | Medium | Only `listTools` + `callTool` are implemented; MCP 2025-11-25 `elicitation` capability (server pauses to ask user a question) is unhandled |
+
+**Run 2 correction to PTY Terminal entry (Component #3):**
+The Run 1 inventory stated "No automatic reconnection; sessions marked stopped on server restart." Code inspection reveals this is partially inaccurate:
+- `pty.ts` already uses `@xterm/headless` + `@xterm/addon-serialize` to maintain a live terminal buffer mirror.
+- On reconnect (client re-attaches), `serializer.serialize()` is called and the snapshot is sent immediately to the new socket.
+- On server restart, `attachSocket` detects a missing in-memory session and calls `startPtySession` with `resume: true` + the stored `sdkSessionId`, re-spawning the `claude` CLI in resume mode.
+- **The remaining gap is client-side only**: `Terminal.tsx` creates a WebSocket to `/ws/term` but has no `onclose` reconnect loop, unlike the hub `WsClient` which reconnects after 1.2 s. A network blip or server bounce therefore leaves the terminal component with a dead, non-recovering socket.
+
+---
+
+### 2.7 MCP Protocol Evolution (2025–2026)
+
+**Key advances:**
+
+- **MCP 2025-11-25 spec** shipped the largest revision since launch: async Tasks, Elicitation, enhanced Sampling, server-side agent loops, Client ID Metadata Documents, and an Extensions framework. The Sampling capability is deprecated in the 2026-07-28 RC; new implementations should use LLM provider APIs directly.
+  - Sources: [WorkOS — MCP in 2026](https://workos.com/blog/everything-your-team-needs-to-know-about-mcp-in-2026); [MCP Blog — 2026-07-28 RC](https://blog.modelcontextprotocol.io/posts/2026-07-28-release-candidate/)
+- **Elicitation** (stable in 2025-11-25): MCP servers can pause execution and request structured user input via the client. Two modes: *Form mode* (JSON schema-validated input) and *URL mode* (redirect user to external URL). Enables interactive mid-agent workflows without round-tripping through the LLM.
+  - Sources: [MCP spec — elicitation](https://modelcontextprotocol.io/specification/draft/client/elicitation); [The New Stack — Elicitation HitL](https://thenewstack.io/how-elicitation-in-mcp-brings-human-in-the-loop-to-ai-tools/); [DZone — MCP Elicitation](https://dzone.com/articles/mcp-elicitation-human-in-the-loop-for-mcp-servers)
+- **MCP Tasks** (async operations): Servers return a task handle immediately; clients poll with `tasks/get` or cancel with `tasks/cancel`. Enables fire-and-forget tool calls that outlive a single HTTP connection. Moved from spec core to extension after production feedback.
+  - Sources: [Medium — MCP Tasks guide](https://stn1slv.medium.com/architecting-the-asynchronous-agent-a-guide-to-mcp-tasks-7348c6527233); [Agnost AI — Long Running Tasks](https://agnost.ai/blog/long-running-tasks-mcp/)
+
+**Conflicts / caveats:** MCP Tasks was demoted from the core spec to an extension in the 2026-07-28 RC; production stability is unconfirmed. Elicitation is stable and is the primary implementable new capability.
+
+---
+
+### 2.8 PTY Terminal and xterm.js Ecosystem (2025–2026)
+
+**Key advances:**
+
+- **Cloudflare Sandbox SDK** (Feb 2026): Ships `@cloudflare/sandbox/xterm` with a `SandboxAddon` for xterm.js providing automatic WebSocket reconnection (exponential backoff + jitter) and buffered output replay. Validates the server-sends-snapshot-on-reconnect pattern as the industry standard.
+  - Source: [Cloudflare Changelog — PTY Terminal Support, Feb 2026](https://developers.cloudflare.com/changelog/post/2026-02-09-pty-terminal-support/)
+- **xterm.js `@xterm/addon-serialize`** (already in Mangled Agents): Converts the current terminal buffer to an escape-sequence string that, when written to a fresh `Terminal`, exactly reproduces the visual state. This is the standard mechanism for snapshot-on-reconnect.
+  - Source: [xterm.js issue #595](https://github.com/xtermjs/xterm.js/issues/595); [SitePoint — Local-First RAG](https://www.sitepoint.com/local-first-rag-vector-search-in-sqlite-with-hamming-distance/)
+- The server side of Mangled Agents already fully implements the snapshot pattern. The client-side reconnect loop is the sole missing piece.
+
+---
+
+### 2.9 Agent Observability — OpenTelemetry GenAI (2025–2026)
+
+**Key advances:**
+
+- **OTel GenAI SIG** expanded scope from single LLM-call tracing to full agent orchestration: each tool call, LLM invocation, and retrieval step becomes a child span, producing a trace of the full reasoning chain. Multi-agent conventions (tasks, actions, agent teams, memory, artifacts) are in active development.
+  - Sources: [Greptime — OTel traces LLM and MCP](https://greptime.com/blogs/2026-05-09-opentelemetry-genai-semantic-conventions); [Zylos Research — OTel AI agents](https://zylos.ai/research/2026-02-28-opentelemetry-ai-agent-observability); [OTel blog — GenAI observability](https://opentelemetry.io/blog/2026/genai-observability/)
+- **Status as of May 2026:** Most GenAI conventions are experimental (API not fully stabilized); MCP conventions remain in Development. Framework adoption: LangChain, CrewAI, AutoGen, AG2 emit OTel-compliant spans natively or via instrumentation packages.
+  - Source: [DEV Community — OTel GenAI](https://dev.to/x4nent/opentelemetry-genai-semantic-conventions-the-standard-for-llm-observability-1o2a)
+- **Practical overhead:** Under 1 ms per-call instrumentation cost. Target granularity for Mangled Agents: "Run X made 5 LLM calls, invoked 3 tools, consumed 14,200 tokens, took 38 s."
+  - Source: [Uptrace — OTel for AI systems](https://uptrace.dev/blog/opentelemetry-ai-systems)
+
+**Conflicts / caveats:** GenAI semantic conventions are experimental; attribute names may change. A thin internal span store avoids committing to external vendor conventions prematurely.
+
+---
+
+### 2.10 Agent Builder and Structured Composition (2025–2026)
+
+**Key advances:**
+
+- **Schema-First Development** is the 2026 industry standard for multi-agent workflows: schemas defined in Zod (TypeScript) or Pydantic (Python) first, prompts built around them. Strict schemas are essential for safely chaining agent nodes.
+  - Source: [Colin Wilkins — Structured Output](https://collinwilkins.com/articles/structured-output); [Microsoft Learn — Structured Outputs with agents](https://learn.microsoft.com/en-us/agent-framework/agents/structured-outputs)
+- **Composition pattern**: Production agent platforms (LangGraph, AutoGen) allow agents to be assembled from reusable instruction blocks (system prompt sections, tool policies, persona cards) rather than requiring a monolithic hand-crafted prompt. Reduces duplication and improves consistency when the same convention applies to multiple agents.
+
+---
+
+## 3 (cont.) — New Ideas Added in Run 2
+
+---
+
+### Component: PTY Terminal
+
+---
+
+#### [PT-001] PTY Terminal Client WebSocket Auto-Reconnect
+- **Date:** 2026-06-16
+- **Status:** Planned
+- **Enabling advancement:** Cloudflare Sandbox SDK buffered-replay pattern; `@xterm/addon-serialize` already in `pty.ts`; hub `WsClient` reconnect pattern in `ws.ts`
+- **Gap addressed:** `Terminal.tsx` opens a WebSocket to `/ws/term?runId=X` but has no `onclose` reconnect handler. Any network blip (VPN toggle, Wi-Fi handoff, server bounce) leaves the terminal component with a permanently dead socket. The server already sends a serialized snapshot on every new attach — only the client reconnect loop is absent.
+- **User benefit:** Terminal display survives transient network interruptions and short server restarts. On reconnect the user sees their terminal state restored immediately, then live output resumes. Aligns `Terminal.tsx` behavior with the hub `WsClient` already auto-reconnecting the main event channel.
+- **Research support:** Cloudflare Sandbox addon (Feb 2026) validates the pattern. The `WsClient` in `ws.ts:24–28` already demonstrates the exact reconnect pattern: `onclose → null socket → setTimeout(() => connect(), 1200)`.
+- **Affected files:** `src/client/components/Terminal.tsx` only
+- **Complexity:** Low (~25 lines added to the existing `useEffect`; no new dependencies)
+- **Risk:** Must distinguish intentional close (React cleanup on unmount) from unexpected disconnect. A `shouldReconnect` ref toggled to `false` in the cleanup function prevents reconnect storms on component unmount.
+
+---
+
+### Component: GitHub Sync
+
+---
+
+#### [GS-001] In-Session Definition Change Toast on GitHub Sync
+- **Date:** 2026-06-16
+- **Status:** Proposed
+- **Enabling advancement:** `sync.ts` already broadcasts `{ type: "defs.updated" }` after a successful sync; hub `WsClient` already delivers this message to all client subscribers
+- **Gap addressed:** When `syncAll()` updates definitions from GitHub, the Mangler chat pane is already open and the user has no awareness that their rules changed. Mangler will pick up new definitions on the next turn, but the user cannot know this without visiting the GitHub Sync page.
+- **User benefit:** A transient toast appears in the Mangler pane ("Definitions updated from GitHub — your rules are now current") the moment a sync completes mid-session. Zero friction; the user knows exactly when their context changed without switching pages.
+- **Affected files:** `src/client/pages/ManglerPage.tsx` (subscribe to `defs.updated` via `useWsMessage`), `src/client/components/Toast.tsx`
+- **Complexity:** Low (client-only; the broadcast is already emitted)
+- **Risk:** Minimal; toast is purely informational and has no state side effects
+
+---
+
+### Component: Orchestrated Agent Runs (Observability)
+
+---
+
+#### [OT-001] Per-Step Run Timing and Token Spans
+- **Date:** 2026-06-16
+- **Status:** Proposed
+- **Enabling advancement:** OTel GenAI semantic conventions (experimental May 2026); agent event log already captures every SDK message in `agent_events` table
+- **Gap addressed:** `agent_events` stores the raw text of each event but no timestamps beyond the row insertion time, no per-step token counts, and no parent-child span structure. A run that takes 4 minutes offers no breakdown of where time was spent (plan phase vs. tool calls vs. LLM thinking). OR-001 targets aggregate token totals; this targets per-step latency attribution.
+- **User benefit:** The run detail view can show a timeline: "Plan (12 s) → Tool: Read 3 files (1 s) → LLM call (28 s) → Tool: Edit 2 files (0.5 s)." Identifies slow steps and LLM calls consuming disproportionate time.
+- **Approach:** Record `started_at INTEGER` on `agent_events` rows (schema migration, additive). In `orchestrator.ts`, timestamp each SDK message as it arrives and store the delta from run start. Render as a horizontal timeline in the run detail UI. No external OTel export required in the first iteration — keep data in the existing SQLite store.
+- **Affected files:** `src/server/db/schema.ts` (add `started_at` to `agent_events`), `src/server/agents/orchestrator.ts`, `src/server/db/runs.ts`, `src/client/components/RunListDetail.tsx`
+- **Complexity:** Medium (schema migration + orchestrator instrumentation + UI timeline)
+- **Risk:** `agent_events` rows already exist for completed runs; `started_at` will be null for historical data. UI must handle null gracefully.
+
+---
+
+### Component: MCP Servers
+
+---
+
+#### [MC-001] MCP Elicitation Gateway — Route Server Questions to Permission UI
+- **Date:** 2026-06-16
+- **Status:** Proposed
+- **Enabling advancement:** MCP 2025-11-25 spec ships `elicitation` as a stable client capability; `@modelcontextprotocol/sdk` v1.29.0 (already installed) supports registering an elicitation handler
+- **Gap addressed:** `mcp.ts` implements `listTools` and `callTool` only. When a connected MCP server triggers an elicitation request (pause + ask user a structured question), the MCP SDK client silently rejects it with a `MethodNotFound` error. Interactive MCP servers that require user input mid-execution are broken.
+- **User benefit:** MCP servers can pause and ask the user a question (e.g. "Which branch should I target?"). The question surfaces as a permission-style prompt in the Mangler UI. The user answers; the answer flows back to the server; execution resumes. Enables a new class of interactive MCP integrations without requiring the LLM to invent an answer.
+- **Approach:** In `mcp.ts`'s `connect()` function, call `client.setRequestHandler(ElicitRequestSchema, handler)` where the handler creates a `permission_request` row (reusing the existing permissions table with `kind: "elicitation"`), broadcasts a `permission.requested` hub event, and awaits a `decide` call from the API. The existing `/api/permissions/:id/decide` endpoint handles the response.
+- **Affected files:** `src/server/agents/mcp.ts`, `src/server/db/permissions.ts` (new `kind` value), `src/shared/types.ts` (extend `PermissionRequest`), `src/client/components/OrchestratedRunView.tsx` (render elicitation prompt UI)
+- **Complexity:** Medium (MCP SDK handler registration; reuses existing permission plumbing; needs UI differentiation between tool-approval and elicitation prompts)
+- **Risk:** Elicitation is stable in 2025-11-25 but the handler registration API in `@modelcontextprotocol/sdk` v1.29.0 must be verified against the schema import path. The `elicitation` capability declaration must also be added to the client constructor options for servers to know it is supported.
+
+---
+
+### Component: Agent Builder
+
+---
+
+#### [AB-001] Agent Builder: Compose System Prompt from Global Definitions
+- **Date:** 2026-06-16
+- **Status:** Proposed
+- **Enabling advancement:** Schema-First / composition pattern (2026 industry standard); Definitions API (`/api/defs`) already returns all rules/skills grouped by scope
+- **Gap addressed:** The Agent Builder provides a single free-form `systemPrompt` textarea. Users who want an agent to follow the same coding conventions as their global rules must manually copy-paste definition content into each agent's prompt. Changes to the source rule are not reflected in existing agents.
+- **User benefit:** A "Add from Definitions" multi-select in the agent drawer lists all global rules. Selected rules are inserted as labeled sections in the system prompt textarea. On save the content is copied in (not referenced by ID), so agents are self-contained and the feature requires no runtime join. Reduces duplication for the common case of "this agent should follow the same rules as Mangler."
+- **Affected files:** `src/client/pages/AgentBuilderPage.tsx` (add definitions picker to agent drawer), `src/client/lib/api.ts` (if `get("/defs")` is not already called from this page)
+- **Complexity:** Low-Medium (client-only; reads existing definitions API; pastes content into existing textarea)
+- **Risk:** Content is copied at save time, not linked; updates to source rules are not auto-propagated to agents. This is a deliberate trade-off (self-contained agents) and should be documented in the UI tooltip.
+
+---
+
+## 4.2 Improvement Selection — Run 2
+
+### Selected: [PT-001] — PTY Terminal Client WebSocket Auto-Reconnect
+
+**Justification against product objective:**
+
+Mangled Agents' local-first design means all three execution modes (Mangler chat, orchestrated agent, PTY terminal) run on the user's own machine. The PTY terminal hosts long-running `claude` CLI sessions — an interactive coding session can run for 20–40 minutes. Any transient network event (laptop sleep/wake, VPN reconnect, Wi-Fi handoff) or short server restart silently kills the terminal display. The user stares at a frozen terminal with no feedback and must reload the page, which starts a brand-new session rather than recovering the existing one.
+
+The server side of this feature is already complete and correct: `pty.ts` mirrors all PTY output to a headless xterm emulator, serializes the buffer on demand, and sends it as the first frame to every new socket connection. The entire fix lives in a single client component (`Terminal.tsx`) and follows the exact pattern already working in `ws.ts` (`onclose → setTimeout reconnect`). The implementation risk is the lowest of any idea in the log.
+
+**Ideas excluded from selection this run:**
+- GS-001: Low complexity but low priority — the `defs.updated` broadcast already reaches clients; a toast is a UX polish item. Appropriate as a fast follow-on.
+- OT-001: Medium complexity, requires schema migration + UI work; valuable but higher effort than PT-001.
+- MC-001: Medium complexity; depends on verifying SDK elicitation handler API. Valuable for the next run.
+- AB-001: Client-only change but lower urgency than PTY reconnect.
+
+**Existing Proposed ideas excluded from selection (already logged):**
+- RT-001 (Event Replay): Different transport (`/ws` vs `/ws/term`); still Proposed and a good follow-on to PT-001.
+- OR-001 (Token Tracking): Schema migration required; good for a coding-focused run.
+- SC-001 (Schedule Failure Tracking): Low complexity but targets an infrequently-used path.
+
+---
+
+## 5.2 Implementation Plan: [PT-001] PTY Terminal Client WebSocket Auto-Reconnect
+
+**Objective:** Add a reconnect loop to `Terminal.tsx` so that when the `/ws/term` connection closes unexpectedly, the component re-establishes it with exponential backoff. On reconnect the server sends the serialized terminal buffer snapshot automatically, restoring visual state without any server-side changes.
+
+### 5.2.1 Server Behavior (Already Correct — No Changes Required)
+
+When `attachSocket` is called (i.e., a new socket connects for a given `runId`):
+1. If the session is still in the in-memory `sessions` Map: `serializer.serialize()` returns the full buffer; it is sent as the first frame.
+2. If the session was lost (server restart): a new PTY is spawned with `--resume` and the serialized snapshot is empty, but the `claude` session state is recovered from the stored `sdk_session_id`.
+
+### 5.2.2 Client Change: `Terminal.tsx`
+
+**Pattern reference:** `ws.ts` `WsClient.onclose` handler — on close, null the socket and schedule reconnect after 1.2 s. Same pattern with an added `shouldReconnect` guard to prevent reconnect on intentional unmount.
+
+**Logic:**
+1. Introduce a `shouldReconnectRef = useRef(true)` inside the `useEffect`.
+2. The cleanup function sets `shouldReconnectRef.current = false` then closes the socket (unchanged behavior on unmount or `runId` change).
+3. `ws.onclose` schedules a reconnect via `setTimeout` **only if** `shouldReconnectRef.current` is `true`.
+4. The reconnect creates a new `WebSocket`, re-registers all handlers, and re-sends the `resize` frame on `onopen`.
+5. Use a `const reconnect = () => { ... }` function that closes the stale socket and creates a fresh one, to keep the `useEffect` readable.
+6. Backoff: start at 1 s, cap at 8 s (matching the hub pattern of 1.2 s flat; slightly structured here for a longer-lived connection type).
+
+**Pseudocode sketch (not production code):**
+```
+shouldReconnect ref = true
+let ws, cleanup refs
+
+function openSocket():
+  ws = new WebSocket(url)
+  ws.onopen  → sendResize()
+  ws.onmessage → term.write(data)
+  ws.onclose → if shouldReconnect: setTimeout(openSocket, delay)
+  ws.onerror → ws.close()
+
+effect:
+  openSocket()
+  return () => { shouldReconnect = false; ws.close(); term.dispose(); ... }
+```
+
+### 5.2.3 Affected Files
+
+| File | Change |
+|------|--------|
+| `src/client/components/Terminal.tsx` | Add reconnect loop as described above |
+
+No other files require modification.
+
+### 5.2.4 Dependencies
+
+- No new npm packages.
+- No DB schema changes.
+- No server changes.
+
+### 5.2.5 Risks and Mitigations
+
+| Risk | Likelihood | Mitigation |
+|------|-----------|------------|
+| Reconnect fires on intentional unmount (page nav) | Low | `shouldReconnectRef.current = false` set in cleanup before `ws.close()` |
+| Terminal writes snapshot over already-written content on reconnect (double draw) | Low | `Terminal.tsx` creates a fresh `XTerm` instance on each `useEffect` run; the snapshot is the first frame written, so there is no prior content to collide with |
+| Reconnect loop during a `done`/`stopped` run (PTY exited) | Low | Server calls `ws.close()` on session exit; client receives close event with a `[session has ended]` message; `shouldReconnect` should be set to `false` when the server sends this sentinel. Add a sentinel-check in `ws.onmessage` to stop reconnects. |
+| Backoff grows unbounded if server is down a long time | Very Low | Cap at 8 s; the user can navigate away; no harm in a capped retry loop for a local server |
+
+### 5.2.6 Validation Strategy
+
+1. **Manual test — browser refresh during active session:** Start a `claude` PTY run. Wait for it to print output. Refresh the browser tab. Terminal should reappear with the previous buffer within 2 s.
+2. **Manual test — network blip simulation:** Open DevTools → Network → Go offline for 3 s → Go online. Terminal should reconnect and restore buffer.
+3. **Manual test — server restart:** Restart the dev server while the terminal is open. After the server comes back up, the terminal should reconnect (server spawns a resumed claude session; buffer may be empty but the session continues).
+4. **Manual test — page navigate away:** Navigate to another page while the terminal is active. Navigate back. Terminal should open a fresh connection for the same run without double-connection issues.
+5. **Regression test:** Run `npm test` to confirm no existing tests break.
+6. **Typecheck:** `npm run typecheck` passes.
+7. **Lint:** `npm run lint` passes.
+
+### 5.2.7 Success Criteria
+
+- Browser refresh during an active PTY session restores terminal buffer within 2 s
+- No zombie reconnect loops on page unmount
+- `[session has ended]` message stops reconnect for exited sessions
+- All existing tests pass; typecheck and lint clean
+
+---
+
+*End of Run 2 — 2026-06-16*
