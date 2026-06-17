@@ -11,6 +11,7 @@
 | Run | Date | Ideas Added | Idea Selected |
 |-----|------|-------------|---------------|
 | 1 | 2026-06-07 | MA-001, MA-002, MA-003, OR-001, OR-002, OR-003, RT-001, SC-001, SC-002, SC-003, ME-001, ME-002, DF-001 | MA-002 |
+| 2 | 2026-06-17 | MCP-001, MCP-002, KB-001, GH-001, DR-001 | RT-001 |
 
 ---
 
@@ -211,7 +212,7 @@ Mangled Agents is a local-first, single-package full-stack TypeScript workspace 
 
 #### [RT-001] Client Reconnection with Server-Side Event Replay
 - **Date:** 2026-06-07
-- **Status:** Proposed
+- **Status:** Planned (Run 2 — 2026-06-17; see Section 5 of Run 2)
 - **Enabling advancement:** Durable sessions pattern (Ably, ElectricSQL Jan 2026); agent events are already durably stored in `agent_events` table per run
 - **Gap addressed:** The hub broadcasts events to all connected clients with no buffering. A browser refresh or network blip during a long orchestrated run causes the client to miss all intermediate events (tool calls, file edits, results). The user sees a partial or blank run view.
 - **User benefit:** Clients can reconnect and request "events since sequence X" for any active run. The live view is immediately reconstructed from DB-stored events, then real-time streaming resumes. No lost state.
@@ -421,3 +422,329 @@ Pass `system` to `messages.create()`. The Anthropic SDK accepts `TextBlockParam[
 ---
 
 *End of Run 1 — 2026-06-07*
+
+---
+
+## Run 2 — 2026-06-17
+
+---
+
+### 2.7 Frontier Research: MCP Ecosystem (Run 2)
+
+**Key advances (2025–2026):**
+
+- **MCP has three primitives**: tools (actions), resources (read-only context), and prompts (reusable templates). The current Mangled Agents implementation (`src/server/agents/mcp.ts`) only exposes **tools**. Resources and prompts are fully specified in the MCP SDK (`client.listResources()`, `client.readResource()`, `client.listPrompts()`) but are never called.
+  - Sources: [MCP Architecture Deep Dive — getknit.dev](https://www.getknit.dev/blog/mcp-architecture-deep-dive-tools-resources-and-prompts-explained); [MCP Specification 2025-06-18 — Prompts](https://modelcontextprotocol.io/specification/2025-06-18/server/prompts)
+- **MCP server ecosystem** hit 15,926 GitHub repositories with the `mcp-server` topic (May 2026). Anthropic's 2026 roadmap focuses on enterprise OAuth 2.1 auth, multi-agent coordination (agent-to-agent tool calling via MCP), and an official MCP Registry (curated, verified servers with security ratings).
+  - Sources: [MCP Adoption Statistics 2026 — digitalapplied.com](https://www.digitalapplied.com/blog/mcp-adoption-statistics-2026-model-context-protocol); [MCP 97M Downloads — digitalapplied.com](https://www.digitalapplied.com/blog/mcp-97-million-downloads-model-context-protocol-mainstream)
+- **Security gap**: Many deployed MCP servers lack authentication as of early 2026; prompt injection through tool descriptions is an active research area (Palo Alto Unit42).
+  - Sources: [MCP Attack Vectors — Unit42, Palo Alto Networks](https://unit42.paloaltonetworks.com/model-context-protocol-attack-vectors/)
+
+**Conflicts / caveats:** Resource and prompt support varies by server; not all MCP servers implement all three primitives.
+
+---
+
+### 2.8 Frontier Research: Agent Orchestration Patterns (Run 2)
+
+**Key advances (2025–2026):**
+
+- **Sequential pipeline pattern** (also called prompt chaining or linear delegation): each agent processes the output of the previous one. Best for document processing, multi-stage approval, and linear code-review→fix→re-review workflows. Key constraint: error propagation — bad output in stage 1 cascades unless each stage validates its input.
+  - Sources: [6 Multi-Agent Orchestration Patterns — beam.ai](https://beam.ai/agentic-insights/multi-agent-orchestration-patterns-production); [Prompt Chaining Patterns 2026 — buildmvpfast.com](https://www.buildmvpfast.com/blog/prompt-chaining-patterns-production-ai-sequential-parallel-conditional-2026); [MCP Agent Orchestration — getknit.dev](https://www.getknit.dev/blog/advanced-mcp-agent-orchestration-chaining-and-handoffs)
+- **Agentic kanban** (2026): Tools like vibe-kanban expose themselves as MCP servers so other agents can create tasks, move cards, and read board state. Patterns include a "planning ticket" that instructs an agent to decompose work and generate downstream cards automatically.
+  - Sources: [Vibe-Kanban — VirtusLab](https://virtuslab.com/blog/ai/vibe-kanban); [AI Kanban Agents — DEV Community](https://dev.to/lainagent_ai/i-built-a-kanban-board-where-ai-agents-are-actual-team-members-l1c)
+
+---
+
+### 2.9 Frontier Research: AI Code Review on Agent Diffs (Run 2)
+
+**Key advances (2025–2026):**
+
+- **Diffx** (2026): A local code review tool designed for the coding agent workflow. Renders AI-generated diffs in a GitHub PR-like UI, allows inline comments, then feeds comments back to the agent for fix iterations.
+  - Source: [Diffx — GitHub](https://github.com/wong2/diffx)
+- **Diffity** (2026): GitHub-style diff viewer for reviewing code changes from Claude Code, Cursor, and other AI tools.
+  - Source: [Diffity — GitHub](https://github.com/nilbuild/diffity); [Agent Skill Exchange — Diffity](https://agentskillexchange.com/skills/review-ai-generated-code-changes-with-diffity/)
+- **Codegen PR Review Agent** (2026): Produces inline comments with actionable security, code-quality, and architectural feedback; reads the intent behind the work (ticket/issue) before reviewing the diff, so context informs the review. 70% auto-fix rate when comments are handed back to the agent.
+  - Source: [AI Code Review Tools — Codegen Blog](https://codegen.com/ai-code-review-tools/)
+- **Pattern**: The review→comment→fix loop is the emerging standard for agentic coding. The diff context (file, line, patch) is what enables precise inline anchoring.
+
+---
+
+### 2.10 Frontier Research: Local Vector Memory via sqlite-vec (Run 2)
+
+> **Relevance to ME-001**: Run 1's ME-001 proposed storing embeddings as JSON float arrays in SQLite with O(n) JS cosine similarity. `sqlite-vec` eliminates that limitation.
+
+- **sqlite-vec** is a SQLite extension adding KNN vector search with SIMD acceleration, native `vec_f32` type, and a minimal dependency footprint. Works directly with `better-sqlite3` (Mangled Agents' existing DB driver) via `db.loadExtension()`.
+  - Sources: [sqlite-vec Node.js guide — alexgarcia.xyz](https://alexgarcia.xyz/sqlite-vec/js.html); [sqlite-vec DEV — stephenc222](https://dev.to/stephenc222/how-sqlite-vec-works-for-storing-and-querying-vector-embeddings-2g9b); [Local-First RAG — sitepoint.com](https://www.sitepoint.com/local-first-rag-vector-search-in-sqlite-with-hamming-distance/)
+- **Hybrid search**: Combine `sqlite-vec` KNN with SQLite's native FTS5 + BM25 for mixed semantic/keyword retrieval. Handles tens of thousands of embeddings efficiently on a single machine.
+  - Source: [memweave — Towards Data Science](https://towardsdatascience.com/memweave-zero-infra-ai-agent-memory-with-markdown-and-sqlite-no-vector-database-required/)
+- **Implication for ME-001**: Replace the proposed JSON float array approach with `sqlite-vec`. This changes ME-001's complexity from High to Medium and removes the "degrades on large memory sets" risk.
+
+---
+
+### 2.11 Frontier Research: GitHub Issues Sync (Run 2)
+
+- **GitHub Agentic Workflows** entered technical preview February 13, 2026: natural-language CI/CD authoring compiled to GitHub Actions YAML.
+  - Source: [GitHub Agentic Workflows — DEV Community](https://dev.to/htekdev/github-agentic-workflows-a-hands-on-guide-to-ai-powered-cicd-255e)
+- **Bidirectional issue sync** patterns (Exalate, Agentic Sync) map GitHub Issue labels, assignees, and status to internal task systems, with status updates flowing back via GitHub API.
+  - Sources: [Jira GitHub Integration — Exalate](https://exalate.com/blog/jira-github-issues-integration/); [Agentic Sync — GitHub](https://github.com/Next-AI-Labs-Inc/Agentic-Sync)
+- The existing `src/server/github/client.ts` already wraps GitHub API calls (`getFile`, `getHeadSha`, `listDir`). The issues API would be a natural extension.
+
+---
+
+## New Ideas — Run 2
+
+---
+
+### Component: MCP Server System
+
+---
+
+#### [MCP-001] MCP Resources as Passive Mangler Context Blocks
+- **Date:** 2026-06-17
+- **Status:** Proposed
+- **Enabling advancement:** MCP `resources` primitive (one of three MCP primitives alongside tools and prompts); `client.listResources()` / `client.readResource()` in `@modelcontextprotocol/sdk`
+- **Gap addressed:** The MCP integration in `src/server/agents/mcp.ts` only loads and calls **tools**. Resources — typed, read-only data a server exposes (documentation, project metadata, API schemas) — are never fetched. Users who connect a documentation MCP server expect Mangler to know that content; instead Mangler must use a tool call every turn to retrieve it.
+- **User benefit:** Mangler gains passive, low-latency access to all MCP resource content. Resources are injected as a static context block in the system prompt, so Mangler knows the content without a round-trip tool call. With prompt caching (MA-002, Done), this block is cached after the first turn.
+- **Approach:** In `loadMcpToolset()`, after listing tools, call `client.listResources()` for each connected server; read each resource with `client.readResource(uri)`; accumulate text blocks; return them alongside the `tools` array. In `mangler.ts`, inject resource content as a new context block below the definitions prompt. Cap total resource bytes (e.g., 8,000 tokens) to avoid context bloat; skip binary or non-text resources.
+- **Affected files:** `src/server/agents/mcp.ts`, `src/server/agents/mangler.ts`
+- **Complexity:** Medium (requires resource listing, reading, and text injection; content size limit logic)
+- **Risk:** Large or binary resources could bloat context; server capability negotiation may show `false` for resources — must check `capabilities.resources` before calling; adds per-turn latency if many resources are present and not cached
+
+---
+
+#### [MCP-002] MCP Server Health Dashboard
+- **Date:** 2026-06-17
+- **Status:** Proposed
+- **Enabling advancement:** Existing `cache` map in `mcp.ts`; `testMcpServer()` already tests connectivity; `invalidateMcpServer()` fires on every failed call
+- **Gap addressed:** When an MCP server fails to connect or crashes, it silently falls out of Mangler's toolset with a console error only. Users have no way to see which servers are healthy, how many tools each exposes, or what the last error was — without reading server logs.
+- **User benefit:** The MCP Servers settings page shows a live health badge per server (Connected / Error / Connecting) with tool count and last error message. One-click "test" button re-runs the connection check and updates the badge immediately.
+- **Approach:** Add a `GET /api/mcp-servers/:id/health` endpoint that calls `testMcpServer()` and returns `{ status, toolCount, error }`. Store `lastError` in memory in `mcp.ts` (updated on `invalidateMcpServer`). Add a health column to the MCP Servers list; poll `/health` on demand (not continuously). Optionally broadcast a `mcp.server.status` WS event when a server is invalidated.
+- **Affected files:** `src/server/agents/mcp.ts`, `src/server/api/mcpServers.ts`, client MCP settings page
+- **Complexity:** Low-Medium (no schema change; mostly UI + one new API endpoint)
+- **Risk:** `testMcpServer()` spawns a fresh connection — avoid calling it too frequently for stdio servers (child-process overhead)
+
+---
+
+### Component: Kanban Board
+
+---
+
+#### [KB-001] AI-Powered Ticket Decomposition via Mangler
+- **Date:** 2026-06-17
+- **Status:** Proposed
+- **Enabling advancement:** Agentic kanban "planning ticket" pattern (2026); Mangler already has full `ticketsRepo` access via `list_tickets` / `create_ticket` tools
+- **Gap addressed:** Mangler can create one ticket per request, but cannot automatically decompose a complex feature description into an ordered sequence of implementation tickets. Users must manually plan every sprint.
+- **User benefit:** User tells Mangler "break down ticket X into implementation tasks." Mangler proposes a decomposition, user approves, and the child tickets are created in one shot — ordered and positioned in the backlog. Turns a 10-minute planning session into a 30-second one.
+- **Approach:** Add a `decompose_ticket` Mangler tool. Input: `ticketId`, optional `count` hint. The handler reads the target ticket's title + body, makes a structured LLM call asking for N ordered sub-tickets (title + one-sentence body each), then calls `ticketsRepo.create()` for each with ascending `position` values and labels inherited from the parent. The parent ticket gets a label `has-subtasks`. No new DB schema needed.
+- **Affected files:** `src/server/agents/manglerTools.ts`
+- **Complexity:** Low-Medium (one new tool function; one structured LLM call; N `ticketsRepo.create()` calls)
+- **Risk:** LLM decomposition quality varies with ticket description quality; guard against generating too many tickets (cap at 10) or duplicating existing tickets
+
+---
+
+### Component: GitHub Integration
+
+---
+
+#### [GH-001] GitHub Issues Bidirectional Sync
+- **Date:** 2026-06-17
+- **Status:** Proposed
+- **Enabling advancement:** Bidirectional issue sync patterns (Agentic Sync, Exalate, 2026); existing `src/server/github/client.ts` already wraps GitHub API; `src/server/github/sync.ts` has per-source sync infrastructure
+- **Gap addressed:** The existing GitHub integration only pulls rules and skills from repos. There is no connection to GitHub Issues. Teams that track work in GitHub Issues must manually mirror tickets into Mangled Agents — or vice versa.
+- **User benefit:** A project can be linked to a GitHub repo's Issues. The Scheduler (or manual sync) pulls open issues into the kanban board as tickets, mapping GitHub labels to kanban columns. When a ticket is moved to `done`, the integration closes the corresponding GitHub Issue via API. Eliminates dual-entry of work items.
+- **Approach:** Extend `github_sources` with an `issues` selection kind (alongside `rule` and `skill`). Add `listIssues()` and `closeIssue()` to `github/client.ts`. In `syncSource()`, handle the issues kind: upsert tickets in a target project using a `github_issue_number` label for deduplication. Store `github_issue_number` as a ticket label; a ticket move hook checks for this label and calls `closeIssue()` if moving to `done`.
+- **Affected files:** `src/server/github/client.ts`, `src/server/github/sync.ts`, `src/server/db/tickets.ts`, `src/shared/types.ts`
+- **Complexity:** High (new GitHub API surface, bidirectional mapping, deduplication, webhook or polling for issue state changes)
+- **Risk:** GitHub API rate limits (60 req/hr unauthenticated, 5,000 req/hr authenticated); label/column mapping requires user configuration; closing issues on ticket move requires confirmation to avoid accidental closes
+
+---
+
+### Component: Orchestrated Agent Runs
+
+---
+
+#### [DR-001] AI Diff Review with Inline Comments on Completed Runs
+- **Date:** 2026-06-17
+- **Status:** Proposed
+- **Enabling advancement:** `RunDiff` / `FileDiff` with `patch` field already computed per run (`src/server/api/runs.ts`); Diffx / Diffity pattern (2026); Codegen review agent with 70% auto-fix rate
+- **Gap addressed:** After an orchestrated run completes, the user sees a file diff (additions/deletions/patch per file) but receives no quality signal about the changes. There is no review step between agent output and developer acceptance.
+- **User benefit:** A "Review" button on a completed run invokes a code review sub-agent that reads the full diff + the original ticket/prompt context and returns a list of inline comments (file path, line number, severity, message). Comments are displayed in a new panel alongside the diff. If the user approves a comment, a follow-up run is spawned to address it — closing the review→fix loop entirely within Mangled Agents.
+- **Approach:** New `POST /api/runs/:id/review` endpoint: reads the run's diff via `getDiff()`, reads the originating ticket or prompt, calls `getAnthropic().messages.create()` with a structured review prompt requesting JSON output `{file, line, severity, message}[]`. Stores results in a new `run_reviews` table (runId, payload JSON). Broadcasts `run.review.done` WS event. Client adds a "Review" tab to the run detail view rendering the comments inline on the diff.
+- **Affected files:** New `src/server/agents/diffReview.ts`, `src/server/api/runs.ts`, `src/server/db/schema.ts` (new `run_reviews` table), `src/shared/ws.ts` (new event type), client run-detail components
+- **Complexity:** Medium (one LLM call; schema migration; UI addition; no new dependencies)
+- **Risk:** LLM review quality is proportional to diff size and context clarity; large diffs may require chunking; the inline comment UI requires careful mapping of patch line numbers to display line numbers
+
+---
+
+## 4. Improvement Selection — Run 2
+
+### Selected: [RT-001] — Client Reconnection with Server-Side Event Replay
+
+**Justification against product objective:**
+
+The product's core value loop is: delegate a long-running coding task to an orchestrated agent → monitor its progress in real time → approve or deny its actions → inspect the result. The WebSocket connection is the nerve of this loop. A network blip, browser refresh, or tab switch during a 5–20 minute agent run currently leaves the user with a blank or partial run view and no way to reconstruct what happened.
+
+Run 1 identified RT-001 as the next candidate after MA-002 (now Done). The infrastructure that makes this feasible without new dependencies is already entirely in place:
+- `agent_events` table stores every run event in order with per-run `seq` numbers (verified: `eventsRepo.add()` computes `MAX(seq) + 1` per run)
+- `eventsRepo.listByRun(runId)` already returns all events in order
+- The client `WsClient` already auto-reconnects after 1.2 s (`setTimeout(() => this.connect(), 1200)` in `ws.ts`)
+- The hub already sends `{ type: "run.event", event: AgentEvent }` messages carrying the `seq` field
+
+The only missing pieces are: (1) a client message to request replay, (2) server-side handling to query and replay the gap, and (3) the client tracking its last-seen seq per run. These are small, self-contained changes across four files.
+
+**Ideas excluded (Run 2):**
+- MCP-001 (Resources): Valuable but requires per-turn resource fetching; should be paired with MCP-002 (health) in a single MCP-focused run.
+- KB-001 (Ticket Decomposition): High Mangler value but lower urgency than core reliability.
+- DR-001 (Diff Review): Medium complexity but depends on UI work; better as a follow-on to OR-001 (cost tracking).
+- GH-001 (GitHub Issues): High complexity; appropriate for a dedicated integration sprint.
+
+---
+
+## 5. Implementation Plan: [RT-001] Client Reconnection with Server-Side Event Replay
+
+**Objective:** When a client reconnects to `/ws` after a disconnect, it can request all missed `run.event` messages for any active run it was watching, with zero lost events and no run restart.
+
+### 5.1 Root Cause and Repair Summary
+
+The `WsClient` singleton reconnects after 1.2 s, but sends no "catch-up" request — so the server treats it as a brand-new, stateless client. The `agent_events` table is a durable, ordered log keyed by `(runId, seq)` that the client never queries on reconnect. The fix is a round-trip: client sends `{ type: "subscribe_run", runId, sinceSeq }` → server replays events `seq > sinceSeq` to that socket → live stream resumes.
+
+### 5.2 Affected Files
+
+| File | Change |
+|------|--------|
+| `src/shared/ws.ts` | Add `subscribe_run` variant to `ClientMsg` |
+| `src/server/realtime/hub.ts` | Parse incoming client messages; handle `subscribe_run` with DB replay |
+| `src/client/lib/ws.ts` | Track active run subscriptions; send `subscribe_run` on connect and reconnect |
+| Run detail client component | Call `wsClient.subscribeRun(runId, lastSeenSeq)` on mount |
+
+No schema migration. No new npm packages. No changes to `eventsRepo`.
+
+### 5.3 Detailed Changes
+
+#### `src/shared/ws.ts`
+
+Add to `ClientMsg`:
+```typescript
+export const ClientMsg = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("ping") }),
+  z.object({ type: z.literal("subscribe_run"), runId: z.string(), sinceSeq: z.number().int().min(0) }),
+]);
+```
+
+#### `src/server/realtime/hub.ts`
+
+In the `eventsWss.on("connection", ...)` handler, add a `message` listener that parses `ClientMsg` and replays on `subscribe_run`:
+```typescript
+import { eventsRepo } from "../db/events";
+import { ClientMsg } from "../../shared/ws";
+
+eventsWss.on("connection", (ws) => {
+  clients.add(ws);
+  sendTo(ws, { type: "hello", serverTime: new Date().toISOString() });
+  ws.on("close", () => clients.delete(ws));
+  ws.on("error", () => clients.delete(ws));
+
+  // NEW: handle client messages (replay requests)
+  ws.on("message", (data) => {
+    const parsed = ClientMsg.safeParse(JSON.parse(String(data)));
+    if (!parsed.success) return;
+    const msg = parsed.data;
+    if (msg.type === "subscribe_run") {
+      const events = eventsRepo.listByRun(msg.runId).filter((e) => e.seq > msg.sinceSeq);
+      for (const event of events) sendTo(ws, { type: "run.event", runId: msg.runId, event });
+    }
+  });
+});
+```
+
+`eventsRepo` import is additive; no existing code changes.
+
+#### `src/client/lib/ws.ts`
+
+Add `subscribeRun` / `unsubscribeRun` to `WsClient`:
+```typescript
+// Active run subscriptions: runId → last seen seq. Re-sent on every (re)connect.
+private runSubscriptions = new Map<string, number>();
+
+connect(): void {
+  if (this.socket) return;
+  // ... existing setup ...
+  socket.onopen = () => {
+    this.setConnected(true);
+    // Replay any active run subscriptions on reconnect
+    for (const [runId, sinceSeq] of this.runSubscriptions) {
+      this.send({ type: "subscribe_run", runId, sinceSeq });
+    }
+  };
+  // ... rest unchanged ...
+}
+
+// Call on each run.event receipt to advance the cursor.
+updateRunSeq(runId: string, seq: number): void {
+  const current = this.runSubscriptions.get(runId);
+  if (current === undefined || seq > current) this.runSubscriptions.set(runId, seq);
+}
+
+subscribeRun(runId: string, sinceSeq = 0): () => void {
+  this.runSubscriptions.set(runId, sinceSeq);
+  if (this.connected) this.send({ type: "subscribe_run", runId, sinceSeq });
+  return () => this.runSubscriptions.delete(runId);
+}
+
+private send(msg: ClientMsg): void {
+  if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify(msg));
+}
+```
+
+#### Run detail client component
+
+On mount, call `wsClient.subscribeRun(runId)` and return the cleanup. On each `run.event` message for the active run, call `wsClient.updateRunSeq(runId, event.seq)` to advance the cursor so the next reconnect replays only truly missed events.
+
+### 5.4 Sequencing and Edge Cases
+
+| Scenario | Behavior |
+|----------|----------|
+| Client reconnects mid-run | `subscribeRun` re-fires on `onopen`; server replays gap from last seen seq; live stream resumes |
+| Run completes while client is offline | Client reconnects; replays all events including terminal event; run shows correct final state |
+| Client opens a run after reconnect (no prior sinceSeq) | Sends `subscribe_run` with `sinceSeq: 0`; replays entire event history from DB |
+| Multiple clients subscribe to same run | Each client manages its own cursor independently; server replays independently to each |
+| Very long run with thousands of events | `eventsRepo.listByRun()` returns from SQLite in a single scan; no memory pressure from buffering |
+
+### 5.5 Dependencies
+
+- No new npm packages
+- No DB schema changes
+- `eventsRepo` unchanged; `listByRun` already handles the query
+- `ClientMsg` is only imported server-side and in `ws.ts` client parse — both already import from `shared/ws`
+
+### 5.6 Risks and Mitigations
+
+| Risk | Likelihood | Mitigation |
+|------|-----------|------------|
+| Client sends `subscribe_run` for a run it doesn't own | Low | Events are keyed by runId; no sensitive data in events beyond code/tool output |
+| Replay of thousands of events floods the socket | Low | Events are serialized JSON; even 500 events at ~200 bytes each is 100 KB, well within WS frame limits |
+| `ClientMsg` parse fails for old client sending unknown types | Very Low | `safeParse` silently ignores unknown message types |
+| `runSubscriptions` map leaks for completed runs | Low | `subscribeRun()` returns a cleanup; components call it on unmount |
+
+### 5.7 Validation Strategy
+
+1. **Unit test** (`src/server/realtime/hub.test.ts` — new file or extend existing): mock `eventsRepo.listByRun`; assert that a `subscribe_run` message causes replay events to be sent to the requesting socket only, not broadcast to others.
+2. **Integration test (manual)**:
+   - Start a long orchestrated run
+   - Close the browser tab mid-run; reopen it to the run detail view
+   - Confirm the run event list is fully reconstructed (no gaps, correct ordering)
+   - Confirm `sinceSeq` advances correctly and a second disconnect replays only the delta
+3. **Regression test:** Run `npm test` to confirm existing hub and WS tests pass unchanged.
+4. **Edge case:** Kill and restart the server mid-run; confirm client replays correctly from seq 0.
+
+### 5.8 Success Criteria
+
+- Browser refresh during an active run restores full event history within 1 s of reconnect
+- `sinceSeq` cursor advances correctly: second disconnect replays only new events, not the full history
+- No duplicate events delivered to a continuously connected client
+- All existing tests pass (`npm test`)
+- Typecheck (`npm run typecheck`) and lint (`npm run lint`) pass
+
+---
+
+*End of Run 2 — 2026-06-17*
