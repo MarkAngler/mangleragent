@@ -11,6 +11,7 @@
 | Run | Date | Ideas Added | Idea Selected |
 |-----|------|-------------|---------------|
 | 1 | 2026-06-07 | MA-001, MA-002, MA-003, OR-001, OR-002, OR-003, RT-001, SC-001, SC-002, SC-003, ME-001, ME-002, DF-001 | MA-002 |
+| 2 | 2026-06-18 | MA-004, OR-004, KB-001, MCP-001 | OR-001 |
 
 ---
 
@@ -169,7 +170,7 @@ Mangled Agents is a local-first, single-package full-stack TypeScript workspace 
 
 #### [OR-001] Per-Run Token and Cost Tracking
 - **Date:** 2026-06-07
-- **Status:** Proposed
+- **Status:** Planned (plan attached in Run 2, 2026-06-18)
 - **Enabling advancement:** OpenTelemetry GenAI semantic conventions; Anthropic SDK `usage` field on every message response
 - **Gap addressed:** `agent_events` stores text events but no token counts, latency, or cost. Users have no visibility into what a run costs.
 - **User benefit:** Run detail view shows "12,400 input tokens · 3,200 output tokens · ~$0.037" per run. Enables cost attribution per project/ticket.
@@ -421,3 +422,266 @@ Pass `system` to `messages.create()`. The Anthropic SDK accepts `TextBlockParam[
 ---
 
 *End of Run 1 — 2026-06-07*
+
+---
+
+---
+
+# RUN 2 — 2026-06-18
+
+---
+
+## 1. Product Comprehension Update (Run 2)
+
+MA-002 (Prompt Caching) is confirmed implemented in `src/server/agents/mangler.ts:180` — `system: [{ type: "text", text: system, cache_control: { type: "ephemeral" } }]`. Status correctly marked Done.
+
+Observation: the caching implementation merges `manglerSystemPrompt() + manglerDefinitionsPrompt() + manglerAgentsPrompt()` into a single string before caching. The Run 1 plan proposed separate blocks for the static base vs. dynamic definitions; the merged approach is functionally valid (cache invalidates when any part changes) but slightly less optimal. This is a low-priority follow-on at most.
+
+### Additional Components (not captured in Run 1 inventory)
+
+| # | Component | Primary Files | Maturity | Key Gaps |
+|---|-----------|--------------|----------|----------|
+| 10 | **Agent Builder** | `src/server/db/agents.ts`, `src/server/agents/agentRun.ts`, `src/client/pages/AgentBuilderPage.tsx` | Medium | No per-agent run history or cost attribution; no agent A/B capability; tool approval configured per-agent but no override at run time |
+| 11 | **GitHub Sync** | `src/server/github/sync.ts`, `src/server/db/githubSources.ts`, `src/client/pages/GithubSyncPage.tsx` | Low-Medium | `last_error` stored but not prominently surfaced; no webhook trigger for auto-sync on push; no conflict detection when a synced definition diverges from local edits |
+| 12 | **MCP Server Management** | `src/server/agents/mcp.ts`, `src/server/db/mcpServers.ts`, `src/client/pages/McpServersPage.tsx` | Low-Medium | `loadMcpToolset()` called on every Mangler turn with no caching; no health monitoring or per-server latency metrics; tool capability list not diffed when a server updates |
+
+---
+
+## 2. Frontier Research Findings (Run 2 additions)
+
+### 2.7 Claude Agent SDK: Session Resume and Dynamic Workflows
+
+**Confirmed findings (as of June 2026):**
+
+- **Session resume is production-supported**: `resume: {session_id}` in `query()` options picks up exactly where a session left off. Sessions persist under `~/.claude/projects/<encoded-cwd>/*.jsonl`. Primary use case: recover from `error_max_turns` or `error_max_budget_usd` without re-executing completed file edits.
+  - Source: [Work with sessions — Claude Code Docs](https://code.claude.com/docs/en/agent-sdk/sessions), June 2026
+- **Dynamic Workflows (research preview)**: Orchestrator scripts can now break work into subtasks, dispatch them in parallel to separate agent instances, and validate results before presenting a final answer. Not yet production-stable as of June 2026.
+  - Source: [Claude Code Adds Dynamic Workflows — InfoQ, June 2026](https://www.infoq.com/news/2026/06/dynamic-workflows-claude-code/)
+- **Agent Teams**: One session acts as team lead; teammates work in isolated context windows and communicate directly with each other and the lead.
+  - Source: [Orchestrate teams of Claude Code sessions — Claude Code Docs](https://code.claude.com/docs/en/agent-teams)
+- **Relevance to OR-002**: `resume` API is confirmed production-supported, removing the main uncertainty flag from Run 1. The `sdk_session_id` column in `agent_runs` already stores the value needed.
+
+**Conflicts / caveats:** Dynamic Workflows are still research preview; production stability is unconfirmed as of June 2026.
+
+### 2.8 MCP Tasks Extension and 2026 Spec RC
+
+**Confirmed findings (as of June 2026):**
+
+- **Tasks primitive (stable in 2025-11-25 spec)**: Any MCP tool call can return a task handle instead of blocking. Client drives the async lifecycle via `tasks/get`, `tasks/update`, `tasks/cancel`. Enables non-blocking agent workflows for long-running operations.
+  - Source: [MCP Async Tasks: Building long-running workflows — WorkOS](https://workos.com/blog/mcp-async-tasks-ai-agent-workflows)
+- **MCP 2026 Release Candidate (target: July 28, 2026)**: Adds `ttlMs` and `cacheScope` fields to `tools/list` responses (clients know exactly how long a tool list is fresh), stateless HTTP core, OAuth 2.1 authorization alignment, and formal deprecation policy.
+  - Source: [The 2026-07-28 MCP Specification Release Candidate — MCP Blog](https://blog.modelcontextprotocol.io/posts/2026-07-28-release-candidate/)
+- **Gap in Mangled Agents**: `loadMcpToolset()` in `mangler.ts:150` is called on every Mangler turn, serializing tool discovery across all enabled servers with no caching. With N enabled servers, each turn pays N × server_latency before the LLM call can start.
+
+### 2.9 Adaptive Thinking API Change — `budget_tokens` Deprecated
+
+**Confirmed findings (as of June 2026):**
+
+- **`budget_tokens` is deprecated** on Claude Sonnet 4.6 and Opus 4.6; will be removed in a future model release.
+  - Source: [Adaptive thinking — Claude API Docs](https://platform.claude.com/docs/en/build-with-claude/adaptive-thinking); [block/goose issue #7293](https://github.com/block/goose/issues/7293)
+- **New `effort` parameter**: Four levels — `low`, `medium`, `high` (default), `max`. Model self-calibrates thinking depth per request. On Opus 4.8+, `budget_tokens` is not accepted.
+  - Source: [Claude 4.6 Adaptive Thinking — AgentMarketCap, April 2026](https://agentmarketcap.ai/blog/2026/04/14/claude-4-6-adaptive-thinking-effort-agent-pipeline-cost-quality-2026)
+- **MA-003 impact**: MA-003 proposed `thinking: {type: "enabled", budget_tokens: N}` — this is the deprecated API form. MA-004 (below) supersedes MA-003's implementation approach with `effort`.
+
+### 2.10 Kanban as Agent-Native API
+
+**Confirmed findings (as of June 2026):**
+
+- **Vibe Kanban / Agent Kanban pattern**: Exposing a kanban board as an MCP server lets orchestrated agents directly create tickets, move cards, and read board state without going through a chat-mediated LLM call. The board becomes a coordination primitive between agents.
+  - Source: [vibe-kanban — VirtusLab, 2026](https://virtuslab.com/blog/ai/vibe-kanban); [Agent Kanban](https://agent-kanban.io/)
+- **Context Engineering (arXiv 2603.09619)**: Agents perform better when they can directly read and write structured task state rather than relying solely on natural-language descriptions injected at the start of a run.
+- **Gap in Mangled Agents**: Orchestrated coding runs receive their context as a plain-text prompt. They cannot pull updated ticket body, check linked notes, or mark sub-tasks complete without a round-trip through a Mangler chat turn.
+
+---
+
+## 3. Idea Log additions (Run 2)
+
+### Component: Mangler Chat Agent
+
+---
+
+#### [MA-004] Adaptive Thinking via `effort` Parameter
+- **Date:** 2026-06-18
+- **Status:** Proposed
+- **Note:** Supersedes the implementation approach of MA-003. MA-003 proposed `thinking: {type: "enabled", budget_tokens: N}`, which is now the deprecated API form on Sonnet 4.6 and Opus 4.6.
+- **Enabling advancement:** New `effort` parameter (`low` / `medium` / `high` / `max`) on Sonnet 4.6+; `budget_tokens` deprecated (API removal forthcoming)
+- **Gap addressed:** MA-003's proposed implementation would require changes again when `budget_tokens` is removed. Updating to `effort` future-proofs the code and simplifies it (no manual budget arithmetic, no thinking-token count tuning).
+- **User benefit:** Same quality benefit as MA-003 (deeper reasoning on complex planning, cheaper on simple queries) with a cleaner, forward-compatible API. Adaptive mode stops thinking early on moderately complex requests — a task that previously consumed 15 K thinking tokens might only need 8 K when the model self-calibrates.
+- **Approach:** In `mangler.ts`, add `thinking: {type: "enabled", effort: "high"}` to the `messages.stream()` call for the Anthropic path. Add a filter on the response content to strip `{type: "thinking"}` blocks before storing messages and broadcasting `mangler.delta`. Databricks path must remain unmodified.
+- **Affected files:** `src/server/agents/mangler.ts`
+- **Complexity:** Low
+- **Risk:** Thinking blocks increase per-turn latency; if `effort: "high"` is always on, simple queries pay an unnecessary overhead. A follow-on could set `effort` based on detected query complexity.
+
+---
+
+### Component: Orchestrated Agent Runs
+
+---
+
+#### [OR-004] Parallel Sub-Task Fan-Out via Dynamic Workflows
+- **Date:** 2026-06-18
+- **Status:** Proposed
+- **Enabling advancement:** Claude Agent SDK Dynamic Workflows (research preview, June 2026); Agent Teams coordination primitive
+- **Gap addressed:** Each `delegate_ticket` creates a single sequential run with `MAX_TURNS = 60`. Complex multi-part tickets (implement + test + docs) are serialized in one context window, which grows with each step and eventually degrades response quality.
+- **User benefit:** Mangler can decompose a complex ticket into parallel sub-tasks, each as an independent orchestrated run with a fresh context window. Sub-tasks run concurrently, reducing wall-clock time on large tickets. A parent run tracks completion and synthesizes the final summary.
+- **Approach:** Add a `delegate_parallel_tasks` tool to `manglerTools.ts` that accepts a list of subtask prompts and a parent `runId`. Create N child `AgentRun` rows linked by a `parent_run_id` column. Each child runs via `startOrchestratedRun`. The parent monitors child statuses by polling DB and emits a synthesis event when all children reach terminal state.
+- **Affected files:** `src/server/agents/manglerTools.ts`, `src/server/agents/orchestrator.ts`, `src/server/db/schema.ts` (add `parent_run_id TEXT`), `src/client/components/RunListDetail.tsx`
+- **Complexity:** High
+- **Risk:** Dynamic Workflows are in research preview; API stability unconfirmed. Human-approval overhead multiplies (N approval dialogs for N sub-tasks). Recommend `approver: "agent"` as default for fan-out runs.
+
+---
+
+### Component: Kanban Board
+
+---
+
+#### [KB-001] Expose Board as an MCP Server for Agent-Native Access
+- **Date:** 2026-06-18
+- **Status:** Proposed
+- **Enabling advancement:** Vibe Kanban / Agent Kanban pattern (2026); MCP Tasks extension for async mutations; Context Engineering evidence (arXiv 2603.09619)
+- **Gap addressed:** Orchestrated coding agents receive task context as a static plain-text prompt. They cannot pull updated ticket details, check dependent tickets, or mark a ticket Done mid-run without going back through a Mangler turn.
+- **User benefit:** Orchestrated agents can call `get_ticket`, `list_tickets`, and `move_ticket` directly as MCP tools during their coding run. Ticket-driven context is always fresh. An agent completing a feature can mark the ticket Done without a separate conversation turn.
+- **Approach:** Implement a local MCP server (stdio transport) in `src/server/mcp/boardServer.ts` that exposes: `get_project`, `list_tickets`, `get_ticket`, `move_ticket`, `add_note`. Start it alongside the main server in `src/server/index.ts`. Register it in orchestrated run options (or project-level MCP config). No new DB schema needed; reuse existing `ticketsRepo` / `notesRepo`.
+- **Affected files:** New `src/server/mcp/boardServer.ts`; `src/server/agents/orchestrator.ts`; `src/server/index.ts`
+- **Complexity:** Medium
+- **Risk:** Agents moving their own tickets mid-run could produce confusing board state if a run is retried or stopped. Needs idempotent `move_ticket` semantics and a guard against moving to states the ticket hasn't reached in Mangler's model.
+
+---
+
+### Component: MCP Server Management
+
+---
+
+#### [MCP-001] MCP Tool-List Cache with TTL Support
+- **Date:** 2026-06-18
+- **Status:** Proposed
+- **Enabling advancement:** MCP 2026 RC adds `ttlMs` / `cacheScope` to `tools/list` responses; MCP 2025-11-25 spec defines capability negotiation
+- **Gap addressed:** `loadMcpToolset()` (`mangler.ts:150`) is awaited on every Mangler turn, serializing tool discovery across all enabled MCP servers. With multiple registered servers, each turn adds N × server_latency before the LLM call can begin. The tools list for a given server almost never changes between turns.
+- **User benefit:** Mangler turns start faster. MCP server latency spikes (cold starts, network hiccups) no longer impose a per-turn penalty. Servers that advertise `ttlMs` are respected; others default to a 5-minute session cache.
+- **Approach:** In `src/server/agents/mcp.ts`, wrap the `tools/list` call with an in-process `Map<serverId, {tools, expires}>` cache. Cache entries expire at `Date.now() + (ttlMs ?? 300_000)`. Invalidate on server restart (acceptable for local-first). Add a manual "refresh" action in `McpServersPage.tsx` that calls a new `POST /api/mcp-servers/:id/refresh` endpoint to clear the cache entry.
+- **Affected files:** `src/server/agents/mcp.ts`; optionally `src/server/api/mcpServers.ts`, `src/client/pages/McpServersPage.tsx`
+- **Complexity:** Low (in-process Map with TTL; single function change; no new dependencies)
+- **Risk:** A MCP server that updates its tool list mid-session (e.g. schema migration in a DB MCP server) will serve stale tools until TTL expires or manual refresh. Mitigation: manual refresh button; short default TTL (300 s).
+
+---
+
+## 4. Improvement Selection (Run 2)
+
+### Selected: [OR-001] — Per-Run Token and Cost Tracking
+
+**Justification against product objective:**
+
+The product objective is to help a staff engineer manage projects and delegate coding tasks efficiently. Every orchestrated run consumes tokens that translate directly to money, but the current system provides zero visibility into this cost. A run that consumed 80,000 tokens (≈$0.24 on Sonnet 4.6) is indistinguishable from one that consumed 8,000 tokens in the current UI. Over dozens of delegated runs across multiple projects, this is invisible waste.
+
+**Why OR-001 over the other proposed ideas:**
+
+- **Over RT-001** (Reconnection/Replay): The `OrchestratedRunView` component already uses `useQuery` against `GET /runs/:id/events` (REST), with WS messages serving only as cache-invalidation signals. On page refresh or reconnect, `useQuery` automatically refetches the complete event history. The true reconnection gap is narrower than Run 1 estimated — it primarily affects live Mangler streaming text, not run event history. OR-001 delivers clearer, non-overlapping value.
+- **Over OR-002** (Failed Run Resume): High value, but requires verifying the exact `resume` API contract against the installed SDK version before committing a plan. OR-001 is fully derivable from existing code.
+- **Over MA-004** (Adaptive Thinking): Cosmetic improvement to an already-working code path; not urgent.
+- **Over MCP-001** (Tool Cache): Developer-experience optimization; does not directly surface value to the user managing projects and runs.
+- **OR-001 unblocks OR-002**: Once token counts are stored per run, the "retry failed run" modal can surface cost context ("this run spent 45 K tokens before failing; a resume will likely need 10–20 K more to complete"), making OR-002 substantially more informative.
+
+**OR-001 status updated: Proposed → Planned.**
+
+---
+
+## 5. Implementation Plan: [OR-001] Per-Run Token and Cost Tracking
+
+**Objective:** Capture cumulative input/output token counts from each orchestrated (and agent) run, persist them against the `agent_runs` row, and display them in the run detail view. Raw token counts are the source of truth; cost is a derived display value.
+
+### 5.1 Where the SDK Surfaces Usage Data
+
+The `@anthropic-ai/claude-agent-sdk` emits `SDKMessage` objects. The `assistant` variant wraps the raw Anthropic `Message` response at `msg.message`. The Anthropic `Message` type (from `@anthropic-ai/sdk`) always includes:
+
+```typescript
+msg.message.usage = {
+  input_tokens: number;
+  output_tokens: number;
+  cache_creation_input_tokens?: number;
+  cache_read_input_tokens?: number;
+}
+```
+
+Each orchestrated run consists of multiple LLM turns (up to `MAX_TURNS = 60`). Token counts must be **accumulated** across all turns. In `runEngine.ts::handleMessage`, the `assistant` branch already accesses `msg.message.content`; `msg.message.usage` sits at the same level.
+
+### 5.2 Affected Files
+
+| File | Change |
+|------|--------|
+| `src/server/db/schema.ts` | Add `input_tokens INTEGER NOT NULL DEFAULT 0`, `output_tokens INTEGER NOT NULL DEFAULT 0` to `agent_runs` |
+| `src/server/db/runs.ts` | Add `addTokens(id, input, output)` method; add columns to `RunRow` interface and `toRun()` mapping |
+| `src/shared/types.ts` | Add `inputTokens: z.number().default(0)`, `outputTokens: z.number().default(0)` to `AgentRun` Zod schema |
+| `src/server/agents/runEngine.ts` | In `handleMessage`, extract `msg.message.usage` on assistant messages; call `runsRepo.addTokens()` |
+| `src/client/components/OrchestratedRunView.tsx` | Display token totals and estimated cost in the run header |
+
+### 5.3 Implementation Approach
+
+**Schema migration** (`src/server/db/schema.ts`): Inspect `src/server/db/index.ts` first to understand how schema changes are applied on startup (the existing pattern likely applies `ALTER TABLE` migrations guarded by a version check or `IF NOT EXISTS`). Add:
+```sql
+ALTER TABLE agent_runs ADD COLUMN input_tokens INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE agent_runs ADD COLUMN output_tokens INTEGER NOT NULL DEFAULT 0;
+```
+`ALTER TABLE ... ADD COLUMN ... DEFAULT 0` is backward-compatible in SQLite; existing rows automatically get `0`.
+
+**DB method** (`src/server/db/runs.ts`):
+```typescript
+addTokens(id: string, inputTokens: number, outputTokens: number): void {
+  db()
+    .prepare("UPDATE agent_runs SET input_tokens = input_tokens + ?, output_tokens = output_tokens + ? WHERE id = ?")
+    .run(inputTokens, outputTokens, id);
+}
+```
+Add `input_tokens` / `output_tokens` to the `RunRow` interface, to `toRun()`, and to the `AgentRun` return type.
+
+**Token accumulation** (`src/server/agents/runEngine.ts`), inside the `assistant` branch of `handleMessage`:
+```typescript
+if (msg.type === "assistant") {
+  // ... existing block extraction ...
+  const usage = (msg.message as { usage?: { input_tokens?: number; output_tokens?: number } }).usage;
+  if (usage) runsRepo.addTokens(runId, usage.input_tokens ?? 0, usage.output_tokens ?? 0);
+}
+```
+
+**Type update** (`src/shared/types.ts`): The `AgentRun` Zod schema currently has no token fields. Add them with `.default(0)` to maintain backward compatibility with existing DB rows (which will return `0` after migration) and with any in-flight runs that predate the migration.
+
+**UI display** (`src/client/components/OrchestratedRunView.tsx`): Add a token chip to the existing run header area. Display format:
+```
+12,400 in · 3,200 out  (~$0.047)
+```
+Cost formula (Sonnet 4.6 pricing as of June 2026): `(inputTokens / 1_000_000) * 3 + (outputTokens / 1_000_000) * 15`. Label as "~$X.XX" to communicate it is an estimate. Only display for `kind !== "pty"` — PTY runs have no programmatic token visibility.
+
+### 5.4 Dependencies
+
+- No new npm packages
+- `@anthropic-ai/claude-agent-sdk ^0.3.158` (already installed) — confirm `SDKMessage` with `type: "assistant"` exposes `message.usage`
+- `@anthropic-ai/sdk ^0.100.1` (already installed) — provides the `Message` type with `usage` field
+- SQLite `ALTER TABLE` (safe, backward-compatible)
+
+### 5.5 Risks and Mitigations
+
+| Risk | Likelihood | Mitigation |
+|------|-----------|------------|
+| `msg.message.usage` is undefined on some SDK message subtypes | Low | Wrap in `if (usage)` guard; missing usage is silently skipped, not thrown |
+| Schema migration breaks existing DB files on startup | Low | `ADD COLUMN ... DEFAULT 0` is non-destructive in SQLite; existing rows receive 0 |
+| Cost formula becomes stale when Anthropic changes pricing | Medium | Store raw tokens as the canonical value; cost is display-only and can be updated in the UI formula without a migration |
+| PTY runs (kind = `'pty'`) have no SDK messages → tokens remain 0 | N/A | Show `—` for pty kind runs in the UI |
+| Agent-review LLM calls in `reviewPlan` and `reviewToolCall` use tokens not attributed to the run | Low | Acceptable scope limitation; note as a follow-on. These calls are small (max_tokens 300–400) |
+
+### 5.6 Validation Strategy
+
+1. **Unit test (runEngine):** Mock `runsRepo.addTokens`; construct a mock `SDKMessage` with `type: "assistant"` and `message.usage = {input_tokens: 500, output_tokens: 100}`; assert `addTokens("runId", 500, 100)` is called.
+2. **Unit test (DB):** Start an in-memory DB; call `runsRepo.addTokens(id, 500, 100)` twice; assert the run's `inputTokens === 1000`, `outputTokens === 200`.
+3. **Integration test (manual):** Start dev server; delegate a ticket to an orchestrated run; after completion, inspect: `SELECT input_tokens, output_tokens FROM agent_runs ORDER BY created_at DESC LIMIT 1;` — values should be non-zero.
+4. **UI test:** Verify the token chip appears in the run header after run completion with plausible values; verify `—` appears for a PTY run.
+5. **Regression:** `npm test` passes; `npm run typecheck` passes; `npm run lint` passes.
+
+### 5.7 Success Criteria
+
+- `agent_runs.input_tokens` and `agent_runs.output_tokens` accumulate correctly across multi-turn runs
+- Token totals and estimated cost display in the run detail view
+- Existing runs (pre-migration) show `0 in · 0 out` or `—` gracefully; no runtime errors
+- All existing tests pass; no new type errors; no lint warnings
+
+---
+
+*End of Run 2 — 2026-06-18*
