@@ -11,6 +11,7 @@
 | Run | Date | Ideas Added | Idea Selected |
 |-----|------|-------------|---------------|
 | 1 | 2026-06-07 | MA-001, MA-002, MA-003, OR-001, OR-002, OR-003, RT-001, SC-001, SC-002, SC-003, ME-001, ME-002, DF-001 | MA-002 |
+| 2 | 2026-06-20 | MCP-001, LA-001, GH-001, MA-004 | MA-004 |
 
 ---
 
@@ -421,3 +422,370 @@ Pass `system` to `messages.create()`. The Anthropic SDK accepts `TextBlockParam[
 ---
 
 *End of Run 1 — 2026-06-07*
+
+---
+
+## Run 2 — 2026-06-20
+
+---
+
+### 1.1 Component Inventory Update (as of 2026-06-20)
+
+Three components present in the codebase were not captured in Run 1. They are mature, production-wired, and generate their own improvement opportunities.
+
+| # | Component | Primary Files | Maturity | Key Gaps |
+|---|-----------|--------------|----------|----------|
+| 10 | **Local Agents (task/coding)** | `src/server/agents/agentRun.ts`, `src/server/db/agents.ts` | High | No fan-out parallelism; chat context grows unbounded across resume turns; no token budget per session |
+| 11 | **GitHub Sources** | `src/server/github/sync.ts`, `src/server/db/githubSources.ts` | Medium | Sync errors are stored in `last_error` but never surfaced to the UI; no notification on failure |
+| 12 | **MCP Server Management** | `src/server/agents/mcp.ts`, `src/server/db/mcpServers.ts` | Medium | No live health status in the UI; silent failures (logged to server console only); no circuit breaker or reconnect backoff |
+
+**Confirmed from source reading:**
+- `mangler.ts:75` — `MAX_TURNS = 12` hard cap is unchanged. All 12 turns send the full `messages` array with no compression.
+- `hub.ts` — Pure broadcast set, no sequence numbering, no buffering. RT-001 gap confirmed.
+- `agentRun.ts:135` — `runLocalAgentTurn` passes `resume` (SDK session ID) for continuity, but the in-memory history passed to `query()` is the full conversation history from the DB.
+- `mcp.ts:135-172` — `loadMcpToolset` logs errors and skips failed servers; nothing reaches the client.
+
+---
+
+### 2.7 Multi-Agent Fan-Out and Parallelism
+
+**Key advances (2025–2026):**
+
+- **Claude Agent SDK sub-agents and Agent Teams** (2026): Fan-out to parallel sub-agents cuts independent multi-file work by 50–70%. The "split-and-merge" pattern decomposes a task into N independent chunks, dispatches each to a sub-agent with its own context window, and the parent merges results. Production studies found 36–50% wall-clock reduction on content and research workflows.
+  - Sources: [Zylos Research — Parallel Concurrency in Production AI Agents, Apr 2026](https://zylos.ai/research/2026-04-26-parallel-concurrency-agent-execution/); [MindStudio — Claude Code Sub-Agents Guide 2026](https://www.mindstudio.ai/blog/claude-code-sub-agents-guide); [MindStudio — Split-and-Merge Pattern, 2026](https://www.mindstudio.ai/blog/claude-code-split-and-merge-pattern-sub-agents)
+- **Key caution:** Slowest agent determines total latency ("straggler problem"). Unbounded fan-out against rate-limited APIs is a leading cause of multi-agent production outages.
+  - Source: [Digital Applied — Multi-Agent Orchestration Patterns 2026](https://www.digitalapplied.com/blog/multi-agent-orchestration-5-patterns-that-work)
+- The Agent Teams feature (agents communicating via mailbox) is distinct from fire-and-forget sub-agents; teams are for tasks requiring coordination, not just parallel independent work.
+  - Sources: [laozhang.ai — Agent Teams, 2026](https://blog.laozhang.ai/en/posts/claude-code-agent-teams); [Shipyard — Multi-agent orchestration Claude Code 2026](https://shipyard.build/blog/claude-code-multi-agent/)
+
+**Conflicts / caveats:** Parallel fan-out requires careful handling of shared SQLite writes; concurrent `runsRepo` updates from N goroutines must not collide. SQLite WAL mode (likely already on) serializes writers, so correctness is maintained at the cost of some throughput.
+
+---
+
+### 2.8 MCP Server Health, Governance, and Error Recovery
+
+**Key advances (2025–2026):**
+
+- **MCP-native health checks**: The correct health signal for an MCP server is a successful `list_tools` call, not a TCP ping. A server that accepts a TCP connection but hangs on `list_tools` is effectively dead. Production patterns call `list_tools` on a short timeout (2 s) and cache the result for 30 s to avoid hammering servers.
+  - Sources: [MCPcat — Connection Health Checks, 2026](https://mcpcat.io/guides/implementing-connection-health-checks/); [MCPcat — Error Handling Best Practices, 2026](https://mcpcat.io/guides/error-handling-custom-mcp-servers/)
+- **Circuit breaker pattern**: After N consecutive failures, mark the server as "open circuit" and stop attempting connections for a backoff window. Reset to half-open on next health check. This prevents a single dead server from adding latency to every Mangler turn.
+  - Source: [MCPcat — Error Handling Best Practices, 2026](https://mcpcat.io/guides/error-handling-custom-mcp-servers/)
+- **MCP OAuth 2.1**: Remote MCP servers are moving to OAuth 2.1 + PKCE with tool-level scope granularity. Relevant for `http`/`sse` transport servers that use the `headers` field for auth today.
+  - Sources: [WorkOS — Everything about MCP in 2026](https://workos.com/blog/everything-your-team-needs-to-know-about-mcp-in-2026); [Maxim — Top 5 Enterprise MCP Gateways 2026](https://www.getmaxim.ai/articles/top-5-enterprise-mcp-gateway-solutions-in-2026/)
+- Enterprise MCP registries with security audits and SLA commitments are planned for Q4 2026 by the Agentic AI Foundation. A curated marketplace of pre-audited servers is approaching.
+  - Source: [Toloka — Future of MCP 2026 roadmap](https://toloka.ai/blog/the-future-of-mcp-enterprise-adoption/)
+
+---
+
+### 2.9 Cascaded Context Compression for Long-Running Agent Conversations
+
+**Key advances (2025–2026):**
+
+- **Multi-layer cascade** is the production consensus: compress tool outputs first (cheapest), apply sliding-window to drop oldest turns second, invoke LLM summarization only as a last resort.
+  - Source: [Medium — Multi-Layered Approach for Context Summarization in Long-Running AI Agents, 2026](https://medium.com/@kevaljagani1/multi-layered-approach-for-context-summarization-in-long-running-ai-agents-2a7826fc3a5f)
+- **Do not compress too aggressively**: A 99.3% token reduction increases total cost because agents re-fetch forgotten information. Summaries should retain 60–80% of the semantic content of what they replace.
+  - Source: [Medium — Automatic Context Compression in LLM Agents, 2026](https://medium.com/the-ai-forum/automatic-context-compression-in-llm-agents-why-agents-need-to-forget-and-how-to-help-them-do-it-43bff14c341d)
+- **LangChain Deep Agent context management** (Feb 2026): Compress only completed tool-call exchanges (user + assistant + tool_result round-trips), never split an in-flight tool chain. The canonical conversation record is kept in full on disk; only the working context is compressed.
+  - Source: [LangChain — Context Management for Deep Agents, 2026](https://www.langchain.com/blog/context-management-for-deepagents)
+- **HiMeS (Hippocampus-inspired Memory System, Jan 2026)**: Three-tier model — short-term (recent turns), mid-term (compressed summaries), long-term (vector-retrieved facts). The short-term/mid-term boundary is the most practical target for an in-product implementation.
+  - Source: [arXiv:2601.06152 — HiMeS, Jan 2026](https://arxiv.org/pdf/2601.06152)
+
+---
+
+### 2.10 GitHub Integration for AI Coding Agents
+
+**Key advances (2025–2026):**
+
+- **Agentic code review shipped March 2026** (GitHub Copilot): Review agent gathers full project context before suggesting changes, then passes suggestions directly to a coding agent to generate fix PRs automatically.
+  - Source: [NxCode — GitHub Copilot 2026 guide](https://www.nxcode.io/resources/news/github-copilot-complete-guide-2026-features-pricing-agents)
+- **PR volume up 29% YoY** in 2026 as AI-assisted coding accelerates authoring faster than manual review can absorb. Human review remains essential (30% suggestion acceptance rate in enterprise deployment).
+  - Source: [Qodo — GitHub AI Code Review 2026](https://www.qodo.ai/blog/github-ai-code-review/)
+- **Greptile** posts structured review comments on GitHub PRs automatically; **Qodo** maintains multi-repo persistent context for governance-aligned review. Both demonstrate that PR review automation is an LLM-amenable task with clear user value.
+  - Source: [Manus.im — Best AI Code Review Tools 2026](https://manus.im/blog/best-ai-tools-for-code-review)
+
+---
+
+## 3. New Ideas (Run 2)
+
+---
+
+### Component: MCP Server Management
+
+---
+
+#### [MCP-001] MCP Server Live Health Probe
+- **Date:** 2026-06-20
+- **Status:** Proposed
+- **Enabling advancement:** MCP-native health check pattern (call `list_tools` on a short timeout, not a TCP ping); circuit breaker with exponential backoff (MCPcat, 2026)
+- **Gap addressed:** When an MCP server is unreachable, `loadMcpToolset` logs the error to the server console and silently skips the server. The user's UI shows no health status per server; they discover failures only when Mangler doesn't offer expected tools.
+- **User benefit:** The Settings → MCP Servers page shows a live health badge (green/amber/red) per server. Users can see at a glance which servers are connected, how many tools they expose, and the last error message. A "Test connection" button triggers an on-demand probe.
+- **Approach:** Add a `GET /api/mcp-servers/:id/health` endpoint that calls the existing `testMcpServer(server)` function and returns `{ connected: boolean, toolCount: number, latencyMs: number, error?: string }`. Cache the result in a process-level `Map<serverId, HealthResult>` for 30 s to avoid hammering servers. On `loadMcpToolset` failure, update the cache with the error. Client calls the health endpoint on page load and after any edit. Add a simple circuit-breaker flag per server: after 3 consecutive failures in `loadMcpToolset`, skip the server entirely until the next health check passes.
+- **Affected files:** `src/server/agents/mcp.ts`, `src/server/api/mcpServers.ts`, client MCP server settings component
+- **Complexity:** Low-Medium (endpoint is thin; existing `testMcpServer` does the work; circuit-breaker state is process-level memory)
+- **Risk:** `testMcpServer` spawns a new client connection outside the cache; for stdio servers this creates a child process. Short-lived but adds latency to the health probe — timeout it at 5 s.
+
+---
+
+### Component: Local Agents (task/coding)
+
+---
+
+#### [LA-001] Parallel Agent Fan-Out via `delegate_parallel` Mangler Tool
+- **Date:** 2026-06-20
+- **Status:** Proposed
+- **Enabling advancement:** Claude Agent SDK fan-out sub-agent pattern; production measurements showing 36–50% wall-clock reduction for independent tasks (Zylos Research, Apr 2026)
+- **Gap addressed:** Mangler can delegate tasks only one at a time. When a user says "run the linter fixer on all three projects," Mangler dispatches three sequential runs. With independent tasks, this wastes wall-clock time proportional to N.
+- **User benefit:** Users can instruct Mangler to parallelize independent work. The new `delegate_parallel` tool accepts an array of `{agentId, projectId, prompt}` items, fires all runs concurrently, and returns a list of run IDs. Expected 36–50% wall-clock reduction on N-way independent task batches.
+- **Approach:** Add `delegate_parallel` to `manglerTools.ts`. The tool calls `Promise.allSettled(items.map(item => startAgentRun(...)))` — but since `startAgentRun` is long-running, the tool must fire the runs without awaiting completion, returning the run IDs immediately (fire-and-forget, consistent with the existing `delegate_ticket` pattern). Mangler informs the user which runs were launched and that they're running in parallel. Cap fan-out at 5 to avoid overwhelming the system.
+- **Affected files:** `src/server/agents/manglerTools.ts`, potentially `src/server/api/agents.ts`
+- **Complexity:** Medium (the core is a loop over existing `startAgentRun` calls; the hard part is describing the result clearly in the tool output and preventing user-confusing outcomes if one run fails to start)
+- **Risk:** Rate limits from Claude API under concurrent runs; straggler problem means the slowest run sets the total wall-clock time; concurrent SQLite writes to `agent_events` require WAL mode (likely already on)
+
+---
+
+### Component: GitHub Sources
+
+---
+
+#### [GH-001] GitHub Sync Error Surface in UI
+- **Date:** 2026-06-20
+- **Status:** Proposed
+- **Enabling advancement:** Existing `last_error` column in `github_sources` table; existing `broadcast` hub already sends `github.sources.updated` event
+- **Gap addressed:** GitHub source sync failures are stored in `last_error` and `last_synced_at` in the DB but the Definitions page shows no visual signal when a source last failed. A developer who adds a GitHub source with a typo in the branch name discovers the failure only by inspecting the DB directly.
+- **User benefit:** The Definitions → GitHub Sources list shows a red error badge with the last error message inline when `last_error` is set and `last_synced_at` is `null` or older than `last_error_at`. On each sync, the badge clears on success. No polling needed — the hub's existing `github.sources.updated` event triggers the client refetch.
+- **Approach:** Return `lastError` and `lastSyncedAt` from `GET /api/github` (already in the DB row). In the client list component, render a conditional badge: if `source.lastError && source.lastSyncedAt < errorAt`, show the error string in an amber callout. On manual "Sync now" action, clear the badge optimistically.
+- **Affected files:** `src/server/db/githubSources.ts` (ensure `last_error` is returned), client GitHub Sources component
+- **Complexity:** Low (UI-only change; data is already stored; event is already emitted)
+- **Risk:** Minimal
+
+---
+
+### Component: Mangler Chat Agent
+
+---
+
+#### [MA-004] Cascaded In-Memory Context Compression
+- **Date:** 2026-06-20
+- **Status:** Planned
+- **Enabling advancement:** Multi-layer cascade pattern (tool-output truncation → sliding window → LLM summarization); LangChain deep-agent context management guidance (Feb 2026); HiMeS three-tier memory model (arXiv:2601.06152, Jan 2026)
+- **Gap addressed:** Mangler has a `MAX_TURNS = 12` hard cap and no compression. Every turn re-sends the full DB conversation history. In a 12-turn session with tool calls, the messages array can carry 15–25 `MessageParam` objects and tens of thousands of tokens. The conversation ends abruptly at turn 12 with no user recourse (MA-001 identified this; this idea supersedes it with a concrete multi-layer approach).
+- **User benefit:** Mangler conversations continue indefinitely without hitting a hard wall. Compression is invisible to the user — the assistant maintains awareness of session intent, artifacts created, and next steps. The canonical conversation record in the DB is never modified; only the working context passed to the API is compressed.
+- **Approach:** See Section 6 (Implementation Plan) below.
+- **Affected files:** `src/server/agents/mangler.ts`
+- **Complexity:** Medium (no new dependencies; no DB migration; pure in-memory transformation of the messages array before each API call)
+- **Risk:** Tool-call ID pairing constraint: a `tool_use` block in an `assistant` message must be paired with a `tool_result` block in the immediately following `user` message. Compression must never split this pair.
+
+---
+
+## 4. Improvement Selection (Run 2)
+
+### Selected: [MA-004] — Cascaded In-Memory Context Compression
+
+**Justification against product objective:**
+
+Mangler is the product's primary interface: the user talks to it, it tracks work, and it delegates coding tasks. The hard 12-turn cap is the most visible limitation in daily use — a planning session that discovers complexity mid-way, or a delegation conversation that requires back-and-forth, hits the wall and terminates. The user must start a new conversation and re-establish context manually.
+
+MA-004 removes this constraint permanently and invisibly. The change is localized to a single file (`mangler.ts`), requires no new dependencies, no DB schema changes, and no client modifications. The multi-layer cascade approach from LangChain and HiMeS research is concrete, battle-tested, and safe: compress tool outputs (lossless in practice), then drop oldest complete exchange pairs (low loss), then LLM-summarize only if still over threshold (rare). The canonical DB record is untouched.
+
+MA-001 (from Run 1) identified the same gap but proposed only the LLM summarization layer. MA-004 supersedes it with a full multi-layer approach that is cheaper (layer 1 and 2 have zero additional API cost), safer (avoids aggressive compression that causes re-fetching), and more specific in implementation.
+
+**Ideas excluded this run:**
+- MCP-001 (Health Probe): High value, but the current MCP failures are non-blocking (Mangler still works, just without the downed server). MA-004 affects every single Mangler session.
+- LA-001 (Fan-Out): High potential but the straggler problem and concurrent SQLite write risks require more design before planning.
+- GH-001 (Sync Errors): Low complexity but also low daily impact — GitHub sync is infrequent.
+
+---
+
+## 6. Implementation Plan: [MA-004] Cascaded In-Memory Context Compression
+
+**Objective:** Allow Mangler conversations to continue indefinitely by compressing the working context before it exceeds a practical token threshold, without modifying the DB record and without splitting tool-call pairs.
+
+### 6.1 Design Constraints
+
+1. **Never modify DB records.** `messagesRepo.list()` returns the canonical history; we compress a copy in memory only.
+2. **Never split a tool-call pair.** An `assistant` message whose final content block is `type: "tool_use"` must always be followed by the `user` message carrying the corresponding `tool_result`. These two messages travel together as an atomic unit.
+3. **Preserve at least the last 4 complete turns** (8 messages) uncompressed so the model always has fresh context.
+4. **Layer 1 before Layer 2.** Tool-output truncation is lossless and has zero API cost; always run it first.
+5. **Layer 2 before Layer 3.** Sliding-window drop is free; LLM summarization costs a second API call.
+
+### 6.2 Three Compression Layers
+
+**Layer 1 — Tool-result content truncation**
+
+Tool results (the `content` string inside a `tool_result` block) can be thousands of tokens — e.g., a `list_tickets` call returning 50 tickets, or a `run_command` returning a long build log. Cap each tool result's `content` at 2,000 characters and append `[…${n} chars omitted]` when truncated. This preserves the structural shape of the conversation (all messages remain) while dramatically reducing token count.
+
+Trigger: always. This is a pre-processing pass on every call, not a threshold response.
+
+**Layer 2 — Sliding window: drop oldest complete exchange pair**
+
+When the working `messages` array exceeds `COMPRESS_THRESHOLD = 16` items (8 turns), drop the oldest "complete exchange" — defined as:
+- one `user` message that is NOT a `tool_result`-only message, plus
+- its following `assistant` message(s), plus
+- any `user` tool-result messages immediately following (to clear the tool-call chain)
+
+Repeat until `messages.length <= COMPRESS_THRESHOLD`.
+
+This is O(n) over the array and costs nothing.
+
+**Layer 3 — LLM summarization (last resort)**
+
+If after Layer 2 the array still exceeds `HARD_THRESHOLD = 20` items (can occur if a single turn generated many tool calls), summarize the first 8 messages into a single synthetic assistant message:
+
+```
+[Earlier context summary]
+The user's session began with: <intent>. Key actions taken: <bullet list of tool calls and outcomes>. Artifacts created: <list>. Current state: <brief>.
+```
+
+Replace those 8 messages with the synthetic message. This uses a cheap, short LLM call with `max_tokens: 300` and the existing `getAnthropic()` client.
+
+Layer 3 is expected to fire rarely (only when a single turn produced >4 tool calls, which is unusual).
+
+### 6.3 Affected Files
+
+| File | Change |
+|------|--------|
+| `src/server/agents/mangler.ts` | Add `compressMessages()` function; call it at the top of the turn loop before each API call |
+
+No other files. The function is pure (takes `MessageParam[]`, returns `MessageParam[]`) and can be tested in isolation.
+
+### 6.4 Implementation Sketch
+
+```typescript
+const COMPRESS_THRESHOLD = 16;  // items → Layer 2 activates
+const TOOL_RESULT_CAP = 2000;   // chars → Layer 1 always active
+const LAYER3_THRESHOLD = 20;    // items → Layer 3 activates (rare)
+
+function truncateToolResults(messages: Anthropic.MessageParam[]): Anthropic.MessageParam[] {
+  return messages.map((m) => {
+    if (m.role !== "user" || !Array.isArray(m.content)) return m;
+    const content = m.content.map((block) => {
+      if (block.type !== "tool_result" || typeof block.content !== "string") return block;
+      if (block.content.length <= TOOL_RESULT_CAP) return block;
+      return { ...block, content: block.content.slice(0, TOOL_RESULT_CAP) + `\n[…${block.content.length - TOOL_RESULT_CAP} chars omitted]` };
+    });
+    return { ...m, content };
+  });
+}
+
+// Returns the index of the first complete droppable exchange pair in `messages`,
+// or -1 if none. A droppable block starts at a user message that is NOT purely tool_results
+// and ends just before the next such user message (or the last PRESERVE_TAIL messages).
+function findDroppableBlock(messages: Anthropic.MessageParam[], preserve: number): { start: number; end: number } | null {
+  // Keep at least `preserve` messages at the tail.
+  const dropWindow = messages.slice(0, messages.length - preserve);
+  for (let i = 0; i < dropWindow.length; i++) {
+    const m = dropWindow[i];
+    if (m.role !== "user") continue;
+    const isToolResultOnly = Array.isArray(m.content) && m.content.every((b) => b.type === "tool_result");
+    if (isToolResultOnly) continue;  // part of a prior tool chain; skip
+    // Find the end: next non-tool-result user message, or end of dropWindow
+    let end = i + 1;
+    while (end < dropWindow.length) {
+      const next = dropWindow[end];
+      const nextIsToolResultOnly = next.role === "user" && Array.isArray(next.content) && next.content.every((b) => b.type === "tool_result");
+      if (next.role === "user" && !nextIsToolResultOnly) break;
+      end++;
+    }
+    return { start: i, end };
+  }
+  return null;
+}
+
+async function compressMessages(messages: Anthropic.MessageParam[]): Promise<Anthropic.MessageParam[]> {
+  // Layer 1: always truncate oversized tool results
+  let working = truncateToolResults(messages);
+
+  // Layer 2: sliding window
+  const PRESERVE_TAIL = 8;
+  while (working.length > COMPRESS_THRESHOLD) {
+    const block = findDroppableBlock(working, PRESERVE_TAIL);
+    if (!block) break;
+    working = [...working.slice(0, block.start), ...working.slice(block.end)];
+  }
+
+  // Layer 3: LLM summarization (rare; only when layer 2 can't compress enough)
+  if (working.length > LAYER3_THRESHOLD) {
+    const toSummarize = working.slice(0, 8);
+    try {
+      const res = await getAnthropic().messages.create({
+        model: DEFAULT_MANGLER_MODEL,
+        max_tokens: 300,
+        system: "Produce a concise structured summary of the following conversation segment. Include: the user's intent, key tool calls made and their outcomes, and any artifacts created. 3–5 bullet points maximum.",
+        messages: toSummarize as Anthropic.MessageParam[],
+      });
+      const summaryText = res.content.find((b) => b.type === "text");
+      const summary: Anthropic.MessageParam = {
+        role: "assistant",
+        content: `[Earlier context summary]\n${summaryText && "text" in summaryText ? summaryText.text : "(summary unavailable)"}`,
+      };
+      working = [summary, ...working.slice(8)];
+    } catch {
+      // If summarization fails, proceed with the un-summarized (over-threshold) array.
+      // The API call will still work; it just carries more tokens than ideal.
+    }
+  }
+
+  return working;
+}
+```
+
+In `runMangler`, at the top of the turn loop:
+
+```typescript
+for (let turn = 0; turn < MAX_TURNS; turn++) {
+  if (controller.signal.aborted) break;
+  partial = "";
+  messages = await compressMessages(messages);  // ← insert here
+  // ... rest of turn
+}
+```
+
+Note: `MAX_TURNS = 12` is kept as a safety ceiling, but with compression the practical session length is no longer limited by it — the model sees a manageable context on every turn.
+
+### 6.5 Dependencies
+
+- No new npm packages
+- No DB schema changes
+- No client changes
+- `getAnthropic()` already available in `mangler.ts`
+
+### 6.6 Risks and Mitigations
+
+| Risk | Likelihood | Mitigation |
+|------|-----------|------------|
+| Drop block splits a tool-call pair | Low | `findDroppableBlock` skips tool-result-only user messages; logic verified by unit test |
+| Layer 3 LLM call fails mid-session | Low | Caught silently; session continues with uncompressed (over-threshold) context — no crash |
+| Layer 3 summary omits a critical earlier fact | Medium | Layer 3 only fires when >20 messages — the most recent 8+ are always preserved uncompressed |
+| `COMPRESS_THRESHOLD` is too aggressive for short sessions | Low | Layer 1 always runs; Layer 2 only fires when >16 messages (>8 turns already sent) |
+| Databricks path receives a compressed array | None | Compression is applied to the `messages` array before the `if (provider === "databricks")` branch; both paths benefit equally |
+
+### 6.7 Validation Strategy
+
+1. **Unit tests** (add to `src/server/agents/mangler.test.ts`):
+   - `truncateToolResults`: assert a 5,000-char tool result is capped at 2,000 with the truncation suffix
+   - `findDroppableBlock`: assert it returns `null` when only tool-result messages remain in the drop window
+   - `compressMessages` with a 20-message array: assert output length ≤ `COMPRESS_THRESHOLD`
+   - `compressMessages` preserves the last 8 messages unchanged
+   - `compressMessages` never separates a `tool_use` assistant message from its `tool_result` user message
+
+2. **Integration test (manual)**:
+   - Start dev server; hold a conversation past 12 turns by making 8+ tool calls (e.g., `list_projects`, `list_tickets` x3, `create_ticket` x3, `move_ticket` x2)
+   - Verify Mangler does not terminate at turn 12 and continues responding coherently
+   - Inspect server logs for compression activity
+
+3. **Regression**: `npm test` — all existing `mangler.test.ts` cases must pass unchanged.
+
+4. **Cost check**: Compare `usage.input_tokens` on turn 10 before and after the change; after, it should plateau rather than growing linearly.
+
+### 6.8 Success Criteria
+
+- Mangler conversation continues past turn 12 without error
+- `truncateToolResults`, `findDroppableBlock`, and `compressMessages` unit tests pass
+- Full test suite passes (`npm test`)
+- `npm run typecheck` passes with zero errors
+- `npm run lint` passes with zero errors
+- No observable behavioral regression in Mangler responses in the first 12 turns
+
+---
+
+*End of Run 2 — 2026-06-20*
